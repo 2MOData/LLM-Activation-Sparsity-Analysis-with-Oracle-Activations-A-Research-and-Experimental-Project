@@ -19,7 +19,7 @@ Dépôt : https://github.com/2MOData/LLM-Activation-Sparsity-Analysis-with-Oracl
 | `notebooks/tutorial_colab_oracle.ipynb` | tuto Colab, **gabarit de style des notebooks** | anglais, badge Colab, §0 Setup identique, hooks retirés dans `finally` |
 | `notebooks/tutorial_saving_activations.ipynb` | démo de l'enregistrement des activations + vérification avec l'oracle v3 | voir §3 |
 | `notebooks/aobench_layer_window_sweep.ipynb` | exp. 1 en notebook | = script ci-dessus |
-| `notebooks/sparsity_rates_teal_wina.ipynb` | sparsité réalisée TEAL / WINA | voir §3 ; code dans le notebook, pas encore dans `src/` |
+| `notebooks/sparsity_rates_teal_wina.ipynb` | démonstrateur : lire la sparsité réalisée TEAL / WINA sur 2 exemples | voir §3 ; `neuron_scores`, `calibrate_thresholds`, `run_sparse` |
 | `results/aobench_layer_sweep/` | résultats exp. 1 | `README.md` résume tout, CSV + figures |
 | `tests/` | `test_aobench.py` (utilitaires purs), `test_activations.py` (fichiers safetensors, sans modèle), `test_imports.py` | `uv run pytest` |
 
@@ -143,6 +143,15 @@ Questions à l'oracle pour chaque prompt : Q1 description libre (« Can you desc
 - Mesure sur texte non vu (4 × 512 tokens WikiText-2 test + 2 prompts provisoires par thème T1-T6, gabarit de chat), batch 1 (pas de padding). Sorties : sparsité **locale** (par couche, moyenne + p10/p90 sur les tokens), **globale** (moyenne des couches, car même nombre de neurones), erreur réalisée par couche ; figures ; `outputs/sparsity_rates/{thresholds.json, sparsity_per_layer.csv, sparsity_global.csv}`.
 - GPU < 20 Go (T4) : bascule sur Qwen3-4B (+ fp16 sans bf16) pour vérifier le code seulement.
 - Vérifié sur CPU avec un Qwen3 aléatoire minuscule (le pipeline tourne, l'erreur réalisée ≈ b), puis **exécuté en entier sur Colab** (27/11/2026, toutes les cellules passent). Chiffres pas encore reportés ici. Piège Colab : `drive.mount` → « credential propagation was unsuccessful » si toutes les permissions ne sont pas cochées.
+
+### Démonstrateur de sparsité (`notebooks/sparsity_rates_teal_wina.ipynb`, Momo, branche `feature/sparsity-rate-notebook`)
+Démonstrateur basique, niveau du tuto (pas une expérience). Retours équipe du 28/11 appliqués : 8 bits autorisé, pas de calibration par tolérance, 2 exemples seulement.
+- Qwen3-8B en bf16, ou en **8 bits si GPU < 20 Go** (T4), `down_proj` gardé en bf16 (`llm_int8_skip_modules`) car WINA lit ses poids. La quantification déforme un peu les activations : acceptable pour une démo seulement.
+- Scores (`neuron_scores`) : TEAL |a_j|, WINA |a_j|·‖W_down[:, j]‖ (sans rotation).
+- Seuils (`calibrate_thresholds`) : les papiers ne donnent pas de valeur de seuil, mais une sparsité cible ; comme TEAL, seuil par couche = quantile 50 % des scores sur un court texte générique (TEAL : 40-50 % de sparsité globale sans grosse perte).
+- `run_sparse(messages, method)` : pre-hook sur `mlp.down_proj`, coupe sous le seuil, renvoie `cut[couche, token]`. Affiche sparsité globale, locale par couche, et par token, sur 2 prompts (fait, calcul).
+- Vérifié sur CPU avec un Qwen3 aléatoire minuscule ; **version simplifiée pas encore relancée sur Colab** (la version longue du 27/11 y passait).
+- Écart assumé avec §2 (seuil par tolérance d'erreur b, SATS) : à faire dans `src/procom/sparsity/` pour les vraies expériences.
 
 ### Expérience 1 : où l'oracle sait-il lire ? (terminée, `results/aobench_layer_sweep/`)
 19 fenêtres de 5 couches (13-17 à 31-35), 9 évals AObench complètes, juge Qwen3-32B. 1 A100 80 Go : 6 h 21 de génération, 10 h 24 de notation. Décodage glouton, une passe par fenêtre, IC à 95 % par bootstrap.

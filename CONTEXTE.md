@@ -171,7 +171,7 @@ Attention : la présentation S9 parlait d'un « plateau 20-32 » issu d'un pré-
 Priorités immédiates (nov. – déc., S9 à S14) :
 1. **Figer le format des fichiers d'activations** (safetensors, un fichier par thème, une clé par couche) et produire des données factices pour que chacun avance.
 2. **Module `activations/`** : extraction par hooks des couches lues (fenêtres 16-20, 21-25, 26-30), avec enregistrement de v_dense, v_sparse et Δv.
-3. **Module `sparsity/`** : hook commun sur l'entrée de `down_proj`, TEAL puis WINA, calibration des seuils par tolérance d'erreur, masques enregistrables, contrôles (aléatoire, uniforme, bruit). *Hook et scores démontrés dans `notebooks/sparsity_rates_teal_wina.ipynb` (seuils par quantile) : reste à les mettre dans `src/procom/sparsity/` (+ tests) avec la calibration par tolérance, les masques enregistrés et les contrôles.*
+3. **Module `sparsity/`** : hook commun sur l'entrée de `down_proj`, TEAL puis WINA, calibration des seuils par tolérance d'erreur, masques enregistrables, contrôles (aléatoire, uniforme, bruit).
 4. **Métriques de sortie** : perplexité, KL dense / sparse, exactitude, sparsité réalisée.
 5. **Module `dataset/`** : générer les 4 thèmes + 2 témoins (+ cas métacognitifs / multi-sauts) et les questions Q1-Q5.
 6. **AObench sur activations coupées**, sur les trois fenêtres retenues, pour mesurer la fiabilité de l'oracle hors distribution.

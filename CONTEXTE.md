@@ -1,6 +1,6 @@
 # PROCOM : analyser la sparsité d'un LLM avec des Activation Oracles
 
-*Fichier de contexte pour Claude Code, état au 28/11/2026. Peut servir de base à un `CLAUDE.md` à la racine du dépôt. **Mis à jour avant chaque push** : la carte (§0) et le journal (§6) doivent suffire pour savoir quoi ouvrir, sans relire tout le dépôt.*
+*Fichier de contexte pour Claude Code, état au 29/11/2026. Peut servir de base à un `CLAUDE.md` à la racine du dépôt. **Mis à jour avant chaque push** : la carte (§0) et le journal (§6) doivent suffire pour savoir quoi ouvrir, sans relire tout le dépôt.*
 
 Équipe : Léo Beaumont, Maxime Philippon (Max), Mouad Chouki (Momo), Raphaël Azancot (Raph). Encadrant : Bastien Pasdeloup. Fin du projet : mars 2027 (revue 2 en S16, revue 3 en S25).
 
@@ -20,6 +20,8 @@ Dépôt : https://github.com/2MOData/LLM-Activation-Sparsity-Analysis-with-Oracl
 | `notebooks/tutorial_saving_activations.ipynb` | démo de l'enregistrement des activations + vérification avec l'oracle v3 | voir §3 |
 | `notebooks/aobench_layer_window_sweep.ipynb` | exp. 1 en notebook | = script ci-dessus |
 | `notebooks/sparsity_rates_teal_wina.ipynb` | démonstrateur : lire la sparsité réalisée TEAL / WINA sur 2 exemples | voir §3 ; `neuron_scores`, `calibrate_thresholds`, `run_sparse` |
+| `notebooks/test_base_thresholds.ipynb` | test : les seuils TEAL de Qwen3-8B-Base (RoShift) marchent-ils sur Qwen3-8B ? | voir §3 ; `sparsify(target)`, `mac_sparsity` |
+| `RoShift_thresholds/` | seuils TEAL de Qwen3-8B-Base (cibles 25, 40, 50, 60 %) | 1 CSV par cible, 1 ligne par couche, 1 seuil par projection |
 | `results/aobench_layer_sweep/` | résultats exp. 1 | `README.md` résume tout, CSV + figures |
 | `tests/` | `test_aobench.py` (utilitaires purs), `test_activations.py` (fichiers safetensors, sans modèle), `test_imports.py` | `uv run pytest` |
 
@@ -153,6 +155,12 @@ Démonstrateur basique, niveau du tuto (pas une expérience). Retours équipe du
 - Vérifié sur CPU avec un Qwen3 aléatoire minuscule ; **version simplifiée pas encore relancée sur Colab** (la version longue du 27/11 y passait).
 - Écart assumé avec §2 (seuil par tolérance d'erreur b, SATS) : à faire dans `src/procom/sparsity/` pour les vraies expériences.
 
+### Test des seuils TEAL de RoShift (`notebooks/test_base_thresholds.ipynb`, Léo)
+- But : savoir si les seuils calibrés sur Qwen3-8B-**Base** ([RoShift, arXiv:2611.20549](https://arxiv.org/abs/2611.20549)) s'appliquent à Qwen3-8B (instruct). Les sparsités des CSV correspondent aux tables du dépôt de RoShift (seuils eux-mêmes non recalculés).
+- Protocole de RoShift : entrées des 7 projections (q, k, v, o, gate, up, down), garde `|x| > seuil`, tous les tokens coupés en lecture, seulement les tokens générés en génération. Sparsité en MAC (pondérée par la taille des matrices).
+- Comparaisons : sparsité par couche sur le texte de calibration (Alpaca), sparsité et baisse d'exactitude sur BoolQ et CommonsenseQA (100 questions chacun) face aux tableaux 14 et 19 du papier, quelques générations à lire. Critères fixés à l'avance dans le §7 du notebook.
+- Vérifié sans LLM (lecture des CSV, hook sur de petites couches linéaires). **Pas encore exécuté sur Colab.**
+
 ### Expérience 1 : où l'oracle sait-il lire ? (terminée, `results/aobench_layer_sweep/`)
 19 fenêtres de 5 couches (13-17 à 31-35), 9 évals AObench complètes, juge Qwen3-32B. 1 A100 80 Go : 6 h 21 de génération, 10 h 24 de notation. Décodage glouton, une passe par fenêtre, IC à 95 % par bootstrap.
 
@@ -208,5 +216,6 @@ Ensuite : passes dense / sparse sur tout le jeu (janvier, revue 2 en S16), puis 
 
 ## 6. Journal (une ligne par push, la plus récente en haut)
 
+- 29/11/2026 · `feature/test_base_thresholds` · ajout `notebooks/test_base_thresholds.ipynb` (test des seuils TEAL de RoShift sur Qwen3-8B) et `RoShift_thresholds/` (CSV).
 - 28/11/2026 · `feature/saving_activations` · module `src/procom/activations/` (safetensors, un fichier par exemple, couches 16-30, 20 derniers tokens), `aobench.ask_oracle_about_activations`, notebook `tutorial_saving_activations.ipynb`, `tests/test_activations.py`, exception dans `.gitignore` ; `CONTEXTE.md` repris de `feature/sparsity-rate-notebook` et mis à jour.
 - 27/11/2026 · `feature/sparsity-rate-notebook` · ajout `notebooks/sparsity_rates_teal_wina.ipynb` (hook `down_proj`, calibration TEAL/WINA par tolérance, sparsité locale/globale) ; `CONTEXTE.md` versionné, carte §0 + journal §6.

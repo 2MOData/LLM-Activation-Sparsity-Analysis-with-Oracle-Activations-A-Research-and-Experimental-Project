@@ -35,6 +35,7 @@ prompt ──► target LLM ──► dense activations ────────
    (`q`, `k`, `v`, `o`, `gate`, `up`, `down`). The thresholds are those published for Qwen3-8B-Base by
    RoShift ([arXiv:2611.20549](https://arxiv.org/abs/2611.20549)), in `RoShift_thresholds/`. A quick test
    found that they also work on Qwen3-8B (`notebooks/test_base_thresholds.ipynb`).
+   The code is in `src/procom/sparsity/`, with a demo in `notebooks/tutorial_teal_sparsity.ipynb`.
 4. **Querying the oracle** on the dense and sparse versions, and checking its reliability on sparse
    activations, which it never saw during training.
 5. **Analysis**: layer × theme heatmaps of the information loss, compared with standard measures

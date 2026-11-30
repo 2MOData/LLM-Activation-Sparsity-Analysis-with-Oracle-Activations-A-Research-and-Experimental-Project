@@ -20,7 +20,7 @@
 #SBATCH --account=brain
 #SBATCH --partition=Brain_GPU
 #SBATCH --qos=low
-#SBATCH --gres=gpu:a100:1
+#SBATCH --gres=gpu:rtx3090:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=32G
 #SBATCH --time=04:00:00

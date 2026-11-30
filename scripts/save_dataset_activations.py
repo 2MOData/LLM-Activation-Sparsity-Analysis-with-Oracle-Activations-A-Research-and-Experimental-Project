@@ -43,24 +43,11 @@ from typing import Any
 
 os.environ.setdefault("MPLBACKEND", "Agg")  # no display on the compute nodes
 
-from procom.activations import (  # noqa: E402
-    DEFAULT_N_LAST_TOKENS,
-    PROJECT_LAYERS,
-    adapters_disabled,
-    decoder_layers,
-    extract_activations,
-    load_activations,
-    quantization_of,
-    tokenize_prompt,
-    uses_generation_prompt,
-    write_activations,
-    write_index,
-)
-from procom.activations.saving import _check_examples, _settings_match  # noqa: E402
-
 DEFAULT_MODEL = "Qwen/Qwen3-8B"
 DEFAULT_INPUT = "data/all.jsonl"
 DEFAULT_OUTPUT_DIR = "outputs/dataset_activations"
+DEFAULT_LAYERS = tuple(range(16, 31))  # matches procom.activations.PROJECT_LAYERS
+DEFAULT_N_LAST_TOKENS = 20  # matches procom.activations.DEFAULT_N_LAST_TOKENS
 DEFAULT_MAX_NEW_TOKENS = 8
 
 
@@ -85,7 +72,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--layers",
         type=int,
         nargs="+",
-        default=list(PROJECT_LAYERS),
+        default=list(DEFAULT_LAYERS),
         help="decoder layer indices to save (default: PROJECT_LAYERS = 16..30)",
     )
     parser.add_argument(
@@ -160,6 +147,8 @@ def load_dataset(path: str | Path) -> list[dict[str, Any]]:
                 examples.append(json.loads(line))
             except json.JSONDecodeError as exc:
                 raise ValueError(f"Invalid JSON at {path}:{line_no}: {exc}") from exc
+    from procom.activations.saving import _check_examples
+
     _check_examples(examples)
     return examples
 
@@ -279,6 +268,8 @@ def validate_example(
     """Runs greedy decoding on `example` (with adapters disabled) and checks target validity."""
     import torch
 
+    from procom.activations import adapters_disabled
+
     target = example.get("target")
     target_first_token_id, n_target_tokens = _resolve_target_token_info(tokenizer, example)
     n_gen = max(max_new_tokens, (n_target_tokens or 0) + 2)
@@ -368,6 +359,8 @@ def validate_example(
 def verify_saved_hidden_states(model, saved_path: Path) -> None:
     """Checks that each saved `layer_L` matches `hidden_states[L + 1]` (tutorial §5)."""
     import torch
+
+    from procom.activations import adapters_disabled, load_activations
 
     saved = load_activations(saved_path)
     ids = saved.input_ids.unsqueeze(0).to(model.device)
@@ -507,6 +500,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     import torch
     import transformers
     from tqdm.auto import tqdm
+
+    from procom.activations import (
+        decoder_layers,
+        extract_activations,
+        quantization_of,
+        tokenize_prompt,
+        uses_generation_prompt,
+        write_activations,
+        write_index,
+    )
+    from procom.activations.saving import _settings_match
 
     assert torch.cuda.is_available(), "No GPU visible: did the job request one (--gres=gpu:1)?"
     gpu_name = torch.cuda.get_device_name(0)

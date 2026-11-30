@@ -34,12 +34,13 @@ source scripts/slurm/cluster_env.sh
 # Anything else that writes to ~ (matplotlib, torch, ...) gets a home folder on /Brain too
 export HOME="$PROCOM_DIR/jobhome/$USER"
 mkdir -p "$HOME"
-command -v uv >/dev/null || { echo "uv not found in $PROCOM_DIR/tools/bin"; exit 1; }
+test -x .venv/bin/python || { echo ".venv/bin/python not found"; exit 1; }
 
 echo "Job $SLURM_JOB_ID on $(hostname), started $(date)"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv
 
-# -u: unbuffered output, so the log file shows progress live
-uv run python -u scripts/save_dataset_activations.py "$@"
+# Use .venv/bin/python directly to avoid uv trying to lock/re-sync the shared .venv on NFS.
+# -u: unbuffered output, so the log file shows progress live.
+.venv/bin/python -u scripts/save_dataset_activations.py "$@"
 
 echo "Finished $(date)"

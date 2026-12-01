@@ -7,9 +7,10 @@ PROCOM project by Momo, Raph, Max and Léo.
 
 ## The idea
 
-**Activation sparsity** methods (TEAL, Deja Vu-style predictors, post-computation cutoff, quantization...)
-speed up inference by zeroing out part of the LLM's activations. We know how to measure their overall
-cost (perplexity, accuracy), but not **which information** disappears, nor **in which layers**.
+**Activation sparsity** methods speed up inference by zeroing out part of the LLM's activations. We know
+how to measure their overall cost (perplexity, accuracy), but not **which information** disappears, nor
+**in which layers**. We study one of them, **TEAL** (Liu et al., 2025,
+[arXiv:2408.14690](https://arxiv.org/abs/2408.14690)), on Qwen3-8B.
 
 **Activation Oracles** (Karvonen et al., 2025, [arXiv:2512.15674](https://arxiv.org/abs/2512.15674),
 following LatentQA) are LLMs trained to read a model's activations and answer questions about
@@ -23,24 +24,28 @@ method has erased it.
 
 ```
 prompt ──► target LLM ──► dense activations ─────────────► oracle ──► dense answer
-                     └──► sparsity method ──► sparse activations ──► oracle ──► sparse answer
-                                                                     comparison ◄──┘
+                     └──► TEAL ──► sparse activations ───► oracle ──► sparse answer
+                                                                    comparison ◄──┘
 ```
 
 1. **Dataset**: prompts grouped by theme (facts, context, calculation, predictable text...) and, for
    each theme, questions to ask the oracle.
 2. **Extraction**: PyTorch hooks that capture the target LLM's activations, layer by layer.
-3. **Sparsification**: several families of methods so as not to depend on a single one
-   (predictors, TEAL-style post-computation cutoff, quantization...).
+3. **Sparsification**: TEAL, which zeroes the small inputs of the 7 linear projections of each layer
+   (`q`, `k`, `v`, `o`, `gate`, `up`, `down`). The thresholds are those published for Qwen3-8B-Base by
+   RoShift ([arXiv:2611.20549](https://arxiv.org/abs/2611.20549)), in `RoShift_thresholds/`. A quick test
+   found that they also work on Qwen3-8B (`notebooks/test_base_thresholds.ipynb`).
 4. **Querying the oracle** on the dense and sparse versions, and checking its reliability on sparse
    activations, which it never saw during training.
 5. **Analysis**: layer × theme heatmaps of the information loss, compared with standard measures
    (KL divergence between dense and sparse outputs, activation patching).
 
 **Research questions**
-- Do all sparsity methods erase the same kind of information?
-- Which layers can be made sparse without the oracle noticing any difference?
-- Does the loss seen by the oracle follow the standard metrics (KL, perplexity), or does it reveal something else?
+- Silent losses: when the output stays correct, does the oracle still lose signals such as missing
+  information, backtracking or sycophancy, or the intermediate steps of a multi-hop reasoning?
+- Where does the error start: when the sparse model is wrong, was the concept erased in the middle layers,
+  or does the wording degrade at the end of the network?
+- What is cut: can the oracle describe the difference between dense and sparse activations?
 
 A lack of correlation between the oracle and the standard metrics would also be a result.
 
@@ -90,12 +95,14 @@ src/procom/
   oracle/        # loading and querying the Activation Oracle (Max, Léo)
   activations/   # activation extraction via PyTorch hooks (Max, Léo)
   dataset/       # prompt themes and questions asked to the oracle (Raph, Momo)
-  sparsity/      # sparsity methods: predictors, post-computation cutoff, quantization (Raph, Momo)
+  sparsity/      # TEAL sparsity (Raph, Momo)
 scripts/         # runnable scripts (uv run python scripts/...)
   slurm/         # jobs for the school GPU cluster: read its README.md first
 notebooks/       # explorations (outputs stripped automatically by nbstripout)
 configs/         # YAML config files for experiments
 tests/           # uv run pytest
+results/         # results of the experiments that are done
+RoShift_thresholds/  # TEAL thresholds of Qwen3-8B-Base, one CSV per sparsity target
 data/            # local only, not versioned
 ```
 

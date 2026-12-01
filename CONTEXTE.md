@@ -1,6 +1,6 @@
 # PROCOM : analyser la sparsité d'un LLM avec des Activation Oracles
 
-*Fichier de contexte pour Claude Code, état au 30/11/2026. Peut servir de base à un `CLAUDE.md` à la racine du dépôt. **Mis à jour avant chaque push** : la carte (§0) et le journal (§6) doivent suffire pour savoir quoi ouvrir, sans relire tout le dépôt.*
+*Fichier de contexte pour Claude Code, état au 01/12/2026. Peut servir de base à un `CLAUDE.md` à la racine du dépôt. **Mis à jour avant chaque push** : la carte (§0) et le journal (§6) doivent suffire pour savoir quoi ouvrir, sans relire tout le dépôt.*
 
 Équipe : Léo Beaumont, Maxime Philippon (Max), Mouad Chouki (Momo), Raphaël Azancot (Raph). Encadrant : Bastien Pasdeloup. Fin du projet : mars 2027 (revue 2 en S16, revue 3 en S25).
 
@@ -23,6 +23,7 @@ Dépôt : https://github.com/2MOData/LLM-Activation-Sparsity-Analysis-with-Oracl
 | `notebooks/aobench_layer_window_sweep.ipynb` | exp. 1 en notebook | = script ci-dessus |
 | `notebooks/sparsity_rates_teal_wina.ipynb` | démonstrateur : lire la sparsité réalisée TEAL / WINA sur 2 exemples | voir §3 ; `neuron_scores`, `calibrate_thresholds`, `run_sparse` |
 | `notebooks/test_base_thresholds.ipynb` | test : les seuils TEAL de Qwen3-8B-Base (RoShift) marchent-ils sur Qwen3-8B ? | voir §3 ; `sparsify(target)`, `mac_sparsity` |
+| `notebooks/test_dense_tokens.ipynb` | test : combien de premiers tokens laisser intacts (`n_dense_tokens`) ? | voir §3 ; **pas encore exécuté** |
 | `RoShift_thresholds/` | seuils TEAL de Qwen3-8B-Base (cibles 25, 40, 50, 60 %) | 1 CSV par cible, 1 ligne par couche, 1 seuil par projection |
 | `results/aobench_layer_sweep/` | résultats exp. 1 | `README.md` résume tout, CSV + figures |
 | `tests/` | `test_aobench.py` (utilitaires purs), `test_activations.py` (fichiers safetensors, sans modèle), `test_teal.py` (seuils, règle des tokens, moyennes MAC, sans modèle), `test_imports.py` | `uv run pytest` |
@@ -84,7 +85,7 @@ Critères : sans réentraînement (sinon l'oracle ne lit plus le même modèle),
 - **Ce qui est coupé** : les entrées des **7 projections** de chaque couche (q, k, v, o, gate, up, down). Une valeur x est mise à zéro si |x| <= seuil (TEAL garde |x| > seuil).
 - **Pourquoi pas `down_proj` seule** (ancien choix : unités interprétables, même masque utilisable pour l'ablation) : ce n'est pas la méthode publiée, la sparsité globale serait bien plus faible qu'annoncé (16 % en MAC au lieu de 50 %), les seuils ont été choisis ensemble pour les 7 projections, et l'attention ne serait jamais coupée. L'ablation n'est pas reprise.
 - **Quels tokens** : TEAL ne coupe pas les premiers tokens d'un texte lu (puits d'attention). Ses évaluations coupent la seconde moitié ; le papier (§5.4.3, perplexité de Llama-3-8B) trouve presque le même résultat en coupant 99 % des tokens, c'est-à-dire tous sauf les premiers. En génération, le prompt reste intact et chaque token généré est coupé.
-- **Pour nous** : l'oracle lit les 20 derniers tokens. Avec la règle de la seconde moitié, un prompt de moins de 40 tokens laisserait une partie de ces 20 tokens intacte, donc identique au dense. On coupe donc **tous les tokens sauf les premiers** (variante du §5.4.3). *Reste à fixer* : le nombre de premiers tokens laissés intacts (99 % d'un prompt court n'en laisse qu'un), test prévu au §5 ; règle pas encore testée (le test des seuils coupe tous les tokens, comme RoShift). En attendant, `n_dense_tokens` **n'a pas de valeur par défaut** dans `sparsify` ; la démo prend 3 (provisoire). 0 = tout couper (lecture de RoShift), longueur du prompt = ne couper que les tokens générés, n // 2 = seconde moitié.
+- **Pour nous** : l'oracle lit les 20 derniers tokens. Avec la règle de la seconde moitié, un prompt de moins de 40 tokens laisserait une partie de ces 20 tokens intacte, donc identique au dense. On coupe donc **tous les tokens sauf les premiers** (variante du §5.4.3). *Reste à fixer* : le nombre de premiers tokens laissés intacts (99 % d'un prompt court n'en laisse qu'un), test écrit, pas encore lancé (§3 et §5) ; règle pas encore testée (le test des seuils coupe tous les tokens, comme RoShift). En attendant, `n_dense_tokens` **n'a pas de valeur par défaut** dans `sparsify` ; la démo prend 3 (provisoire). 0 = tout couper (lecture de RoShift), longueur du prompt = ne couper que les tokens générés, n // 2 = seconde moitié.
 - Sparsité : toujours dire sur quels tokens elle est comptée (tokens coupés seulement, ou tous).
 
 **Seuils de TEAL : ceux du papier RoShift, pas les nôtres** ([arXiv:2611.20549](https://arxiv.org/abs/2611.20549), CSV dans `RoShift_thresholds/`).
@@ -201,6 +202,13 @@ Attention : la présentation S9 parlait d'un « plateau 20-32 » issu d'un pré-
 - **Ne pas faire tourner l'oracle dans le bloc** (mêmes poids, il serait coupé aussi), donc pas d'`ask_oracle` dedans : extraire dans le bloc, puis `ask_oracle_about_activations` dehors. Pour AObench, voir §5.
 - Vérifié : tests unitaires, et hooks sur de petites couches `nn.Linear` (génération token par token = une seule passe, lot paddé = textes seuls, arrêt à une couche, LoRA, bf16, hooks retirés après une erreur). **Pas encore lancé sur Qwen3-8B** : `notebooks/tutorial_teal_sparsity.ipynb` à exécuter sur Colab. La qualité des générations avec le prompt coupé n'a jamais été mesurée (le test des seuils laissait le prompt intact en génération).
 
+### Test des premiers tokens (`notebooks/test_dense_tokens.ipynb`, Léo, branche `feature/TEAL_dense_token_calibration`)
+- But : justifier la valeur de `n_dense_tokens` (test rapide sur T4 en 8 bits ; le réglage fin de TEAL n'est pas une priorité).
+- 60 prompts d'AObench (nos données n'existent pas encore) : 15 de `number_prediction`, `sycophancy`, `mmlu_prediction` et `backtracking`, choisis par des règles fixes, formatés par `tokenize_chat_messages` d'AObench. `missing_info` écarté (9 problèmes seulement).
+- Réglages : 0, 1, 2, 3, 4, 5, 10 ou la première moitié, à 50 % ; 0, 3 et 5 à 25, 40 et 60 %. Mesures : KL dense / sparse du token suivant (principale), même premier choix, cosinus sur les 20 tokens lus par l'oracle (couches 16-30), sparsité MAC (au format chat, jamais mesurée avant), sparsité de chacun des 12 premiers tokens quand tout est coupé.
+- **Règle fixée à l'avance** (marge de 10 %, intervalle bootstrap à 95 % sur le rapport des KL moyennes) : KL(0)/KL(3) et KL(0)/KL(5) tous deux sous 1,10 → 0 ; sinon 3 ; sauf si KL(3)/KL(5) est au-dessus de 1,10 → pas de choix automatique.
+- Vérifié sur CPU avec un Qwen3 aléatoire minuscule (toutes les cellules tournent). **Pas encore exécuté sur Qwen3-8B : aucun résultat.**
+
 ---
 
 ## 4. Points d'attention
@@ -219,8 +227,8 @@ Priorités immédiates (nov. – déc., S9 à S14) :
 1. **Format des fichiers d'activations : figé** (un fichier par exemple, §2). Reste à produire des données factices pour que chacun avance.
 2. **Module `activations/`** : extraction et enregistrement de v_dense faits (§3). Reste v_sparse et Δv : lancer `save_activations` à l'intérieur du bloc `sparsify(...)` devrait lire le flux résiduel déjà coupé (à vérifier), puis décider où les ranger.
 3. **Module `sparsity/`** : TEAL fait (§3), à vérifier sur Colab. Restent la règle des premiers tokens à fixer (test ci-dessous), les masques enregistrables et les contrôles (aléatoire, bruit).
-   - **Test à faire avant de fixer la règle des premiers tokens** (pas commencé) : sur une vingtaine de prompts au gabarit de chat, à 50 %, laisser intacts 0, 1, 3 ou 5 premiers tokens, ou la première moitié (règle principale de TEAL), et mesurer la KL entre sorties dense et sparse au dernier token. Afficher aussi la sparsité MAC sur ces prompts, jamais mesurée au format chat.
-   - Proposition de départ, à confirmer par ce test : laisser intacts les **3 premiers tokens** (`<|im_start|>user\n`, sans message système), identiques dans tous les prompts, donc aucun contenu protégé ; les 20 tokens lus par l'oracle sont tous coupés dès 23 tokens (gabarit compris). Si 3 donne à peu près la même KL que 5, prendre 3 ; si 0 est déjà aussi bon, couper tous les tokens comme RoShift.
+   - **Test des premiers tokens** : notebook écrit (`test_dense_tokens.ipynb`, protocole au §3), à lancer sur Colab. Ensuite, remplacer la valeur provisoire 3 dans `tutorial_teal_sparsity.ipynb` si la règle en choisit une autre, et reporter les chiffres aux §2 et §3.
+   - Valeur de départ : **3 premiers tokens** (`<|im_start|>user\n`, sans message système), donc aucun contenu protégé ; les 20 tokens lus par l'oracle sont tous coupés dès 23 tokens (gabarit compris). Un prompt plus court (« Monday, Tuesday, » = 16 tokens) laisse quand même lire des tokens de gabarit intacts.
 4. **Métriques de sortie** : perplexité, KL dense / sparse, exactitude, sparsité réalisée.
 5. **Module `dataset/`** : générer les 4 thèmes + 2 témoins (+ cas métacognitifs / multi-sauts) et les questions Q1-Q5.
 6. **AObench sur activations coupées** (prochaine branche ; d'abord la fenêtre 21-25, puis les deux autres), pour mesurer la fiabilité de l'oracle hors distribution.
@@ -235,6 +243,7 @@ Ensuite : passes dense / sparse sur tout le jeu (janvier, revue 2 en S16), puis 
 
 ## 6. Journal (une ligne par push, la plus récente en haut)
 
+- 01/12/2026 · `feature/TEAL_dense_token_calibration` · ajout de `notebooks/test_dense_tokens.ipynb` (choix de `n_dense_tokens` par la KL dense / sparse sur 60 prompts d'AObench) ; pas encore exécuté.
 - 30/11/2026 · `feature/TEAL_implementation` · ajout de TEAL (`src/procom/sparsity/teal.py`, `tests/test_teal.py`) et de la démo `notebooks/tutorial_teal_sparsity.ipynb` ; branchement à AObench décrit au §5.
 - 29/11/2026 · `feature/test_base_thresholds` · ajout `notebooks/test_base_thresholds.ipynb` (test des seuils TEAL de RoShift sur Qwen3-8B) et `RoShift_thresholds/` (CSV) ; §2 recentré sur TEAL (7 projections, seuils de RoShift ; WINA et ablation mises de côté) ; `README.md` mis à jour ; test des premiers tokens noté au §5.
 - 28/11/2026 · `feature/saving_activations` · module `src/procom/activations/` (safetensors, un fichier par exemple, couches 16-30, 20 derniers tokens), `aobench.ask_oracle_about_activations`, notebook `tutorial_saving_activations.ipynb`, `tests/test_activations.py`, exception dans `.gitignore` ; `CONTEXTE.md` repris de `feature/sparsity-rate-notebook` et mis à jour.

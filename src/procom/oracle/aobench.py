@@ -9,6 +9,9 @@ The paper's best oracle (`ORACLE_LORA`) was trained on the residual stream of la
 AObench always evaluates an oracle on the layers written in its training config, so to evaluate
 it on another window, `shifted_window` temporarily swaps the layers AObench reads from that
 config. Nothing else in the benchmark is changed.
+
+`sparse_target` makes Qwen3-8B sparse with TEAL while AObench reads it, and only then: the oracle,
+which shares its weights, stays dense. `run_sweep` takes the same sparsity setting.
 """
 
 from __future__ import annotations
@@ -428,6 +431,72 @@ def shifted_window(
         eval_runner.build_verbalizer_eval_config = original_build
 
 
+@contextlib.contextmanager
+def sparse_target(target: int, n_dense_tokens: int | None = None):
+    """Inside this block, AObench reads Qwen3-8B made sparse by TEAL; the oracle stays dense.
+
+    Every read of the target goes through AObench's `collect_target_activations` (called by both
+    `run_verbalizer` and `run_verbalizer_binary_score`), so each call is run inside
+    `procom.sparsity.sparsify`. The hooks are therefore on only while the target is read, and
+    removed before the oracle, the same model with a LoRA, generates.
+
+    target: sparsity target in %, one of `procom.sparsity.TARGETS`.
+    n_dense_tokens: first tokens of each text left intact (None: the default of `sparsify`).
+
+    Yields a list that holds the record once the target has been read: the sparsity of every
+    read made inside the block, summed. Still empty if AObench never read the target, which means
+    the patch did not apply.
+    """
+    import AObench.base_experiment as base_experiment
+
+    from procom.sparsity import teal
+
+    if n_dense_tokens is None:
+        n_dense_tokens = teal.N_DENSE_TOKENS
+    original = base_experiment.collect_target_activations
+    holder = []  # the SparsityRecord, made at the first read
+
+    def collect_target_activations(model, *args, **kwargs):
+        if not holder:
+            holder.append(teal.new_record(model))
+        with teal.sparsify(model, target, n_dense_tokens=n_dense_tokens, record=holder[0]):
+            return original(model, *args, **kwargs)
+
+    base_experiment.collect_target_activations = collect_target_activations
+    try:
+        yield holder
+    finally:
+        base_experiment.collect_target_activations = original
+
+
+def sparsity_summary(record) -> dict:
+    """A `SparsityRecord` as plain JSON values (None for NaN), raw counts included.
+
+    overall: MAC sparsity over the layers that ran. AObench stops the forward pass at the last
+    layer it reads, so this covers layers 0 to that layer, not the whole model.
+    """
+    from procom.sparsity import PROJECTIONS
+
+    def plain(values):
+        return [None if math.isnan(v) else v for v in values]
+
+    per_layer = record.per_layer()
+    ran = [layer for layer, value in enumerate(per_layer.tolist()) if not math.isnan(value)]
+    overall = record.overall()
+    return {
+        "overall": None if math.isnan(overall) else overall,
+        "layers_cut": [ran[0], ran[-1]] if ran else None,
+        "n_passes": record.n_passes,
+        "per_layer": plain(per_layer.tolist()),
+        "per_projection": {
+            name: plain(column)
+            for name, column in zip(PROJECTIONS, record.per_projection().T.tolist(), strict=True)
+        },
+        "cut": record.cut.tolist(),
+        "seen": record.seen.tolist(),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Running
 # ---------------------------------------------------------------------------
@@ -616,6 +685,10 @@ def _raw_path(output_dir: str | Path, start: int, eval_name: str) -> Path:
     return window_dir(output_dir, start) / "raw" / f"{eval_name}.json"
 
 
+def _sparsity_path(output_dir: str | Path, start: int, eval_name: str) -> Path:
+    return window_dir(output_dir, start) / f"{eval_name}_sparsity.json"
+
+
 def _is_judged(output_dir: str | Path, start: int, eval_name: str) -> bool:
     path = _summary_path(output_dir, start, eval_name)
     return path.exists() and not json.loads(path.read_text()).get("raw_only", False)
@@ -694,6 +767,8 @@ def run_sweep(
     prompt_layers: str = "actual",
     target_activations: str = "base",
     judge_now: bool | None = None,
+    sparsity_target: int | None = None,
+    n_dense_tokens: int | None = None,
 ) -> None:
     """Runs AObench once per window, one eval at a time, with a progress bar and an ETA.
 
@@ -706,12 +781,26 @@ def run_sweep(
         to True if a judge is set up. With False, only Qwen3-8B and the oracle are needed: the
         oracle's answers are saved and `judge_sweep` grades them later, possibly on another
         machine. The answers are saved in `window_AA-BB/raw/` in both cases.
+    sparsity_target: if set, AObench reads Qwen3-8B made sparse by TEAL at this target (%), see
+        `sparse_target`; the oracle stays dense. The sparsity measured during each eval is saved
+        in `window_AA-BB/<eval>_sparsity.json`. None: the dense model.
+    n_dense_tokens: first tokens of each text TEAL leaves intact (None: the default of
+        `sparsify`). Only with `sparsity_target`.
+
+    A folder holds a single setting: the target and `n_dense_tokens` are checked against
+    `sweep_settings.json` like the other settings, so use one `output_dir` per target.
     """
     import torch
     from AObench.open_ended_eval.run_all import run_all_evals
 
     if judge_now is None:
         judge_now = judge_available()
+    if sparsity_target is None:
+        assert n_dense_tokens is None, "n_dense_tokens needs a sparsity_target"
+    elif n_dense_tokens is None:
+        from procom.sparsity.teal import N_DENSE_TOKENS
+
+        n_dense_tokens = N_DENSE_TOKENS
     evals = list(evals) if evals is not None else list(OBJECTIVE_EVALS + JUDGE_EVALS)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -722,14 +811,12 @@ def run_sweep(
         "prompt_layers": prompt_layers,
         "target_activations": target_activations,
         "aobench_commit": AOBENCH_COMMIT,
+        # Absent from the folders made before sparsity was added, which is read as None (dense)
+        "sparsity_target": sparsity_target,
+        "n_dense_tokens": n_dense_tokens,
     }
     settings_path = output_dir / "sweep_settings.json"
-    previous = json.loads(settings_path.read_text()) if settings_path.exists() else {}
-    changed = {k for k in settings if previous and settings[k] != previous.get(k)}
-    assert not changed, (
-        f"{output_dir} holds results obtained with other settings ({sorted(changed)}): "
-        "use another output_dir"
-    )
+    previous = _check_settings(settings_path, settings)
     if judge_now and any(name in JUDGE_EVALS for name in evals):
         settings["judge_model"] = _check_judge(previous)
         settings["judge_prompt_changes"] = _JUDGE_PROMPT_CHANGES
@@ -761,22 +848,35 @@ def run_sweep(
             return results
 
         base_experiment.run_verbalizer = recording_run_verbalizer
+        records = []  # filled by sparse_target
         try:
-            with shifted_window(window_layers(start), prompt_layers, target_activations):
-                with _environment(AOBENCH_SAVE_RAW_ONLY="0" if judge_now else "1"):
-                    run_all_evals(
-                        model=model,
-                        tokenizer=tokenizer,
-                        device=model.device,
-                        model_name=MODEL_NAME,
-                        output_dir=str(directory),
-                        verbalizer_lora_paths=[oracle_lora],
-                        include=[name],
-                        n_positions=n_positions,
-                        sample_limits=sample_limits,
-                    )
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(
+                    shifted_window(window_layers(start), prompt_layers, target_activations)
+                )
+                if sparsity_target is not None:
+                    records = stack.enter_context(sparse_target(sparsity_target, n_dense_tokens))
+                stack.enter_context(_environment(AOBENCH_SAVE_RAW_ONLY="0" if judge_now else "1"))
+                run_all_evals(
+                    model=model,
+                    tokenizer=tokenizer,
+                    device=model.device,
+                    model_name=MODEL_NAME,
+                    output_dir=str(directory),
+                    verbalizer_lora_paths=[oracle_lora],
+                    include=[name],
+                    n_positions=n_positions,
+                    sample_limits=sample_limits,
+                )
         finally:
             base_experiment.run_verbalizer = original
+        if sparsity_target is not None:
+            if not records or records[0].n_passes == 0:
+                # Not marked as done, so that a rerun does not take dense answers for sparse ones
+                _summary_path(output_dir, start, name).unlink(missing_ok=True)
+                raise RuntimeError("AObench never read the target through sparse_target")
+            summary = sparsity_summary(records[0])
+            _sparsity_path(output_dir, start, name).write_text(json.dumps(summary, indent=2))
         if name in JUDGE_EVALS:
             raw_path = _raw_path(output_dir, start, name)
             raw_path.parent.mkdir(exist_ok=True)
@@ -785,6 +885,21 @@ def run_sweep(
     _run_tasks(todo, len(tasks) - len(todo), durations, run_one, output_dir, "AObench sweep")
     if not judge_now:
         print("The judged evals hold the oracle's answers only: grade them with judge_sweep.")
+
+
+def _check_settings(settings_path: Path, settings: dict) -> dict:
+    """The settings already saved in `settings_path`, after checking they are `settings`.
+
+    A key missing from the saved settings counts as None, so that folders made before a setting
+    was added stay usable.
+    """
+    previous = json.loads(settings_path.read_text()) if settings_path.exists() else {}
+    changed = {k for k in settings if previous and settings[k] != previous.get(k)}
+    assert not changed, (
+        f"{settings_path.parent} holds results obtained with other settings ({sorted(changed)}): "
+        "use another output_dir"
+    )
+    return previous
 
 
 def _check_judge(previous_settings: dict) -> str:
@@ -939,17 +1054,61 @@ def collect_results(output_dir: str | Path, starts: list[int] | None = None):
     return pd.DataFrame(rows, columns=["start", "layers", "eval", "score", "normalized", "minutes"])
 
 
-def aggregate_scores(results):
+def collect_sparsity(output_dir: str | Path, starts: list[int] | None = None):
+    """One row per (window, eval) run on a sparse target: the sparsity measured while AObench
+    read it, from the `<eval>_sparsity.json` files of `run_sweep`.
+
+    sparsity: MAC sparsity over the tokens cut and the layers that ran (`layers_cut`), as a
+        fraction. None if nothing was cut.
+    """
+    import pandas as pd
+
+    rows = []
+    for directory in sorted(Path(output_dir).glob("window_*")):
+        start = int(directory.name.split("_")[1].split("-")[0])
+        if starts is not None and start not in starts:
+            continue
+        for path in sorted(directory.glob("*_sparsity.json")):
+            summary = json.loads(path.read_text())
+            layers = summary["layers_cut"]
+            rows.append(
+                {
+                    "start": start,
+                    "layers": f"{start}-{start + len(TRAINED_WINDOW) - 1}",
+                    "eval": path.name.removesuffix("_sparsity.json"),
+                    "sparsity": summary["overall"],
+                    "layers_cut": f"{layers[0]}-{layers[1]}" if layers else None,
+                    "n_passes": summary["n_passes"],
+                }
+            )
+    columns = ["start", "layers", "eval", "sparsity", "layers_cut", "n_passes"]
+    return pd.DataFrame(rows, columns=columns)
+
+
+def aggregate_scores(results, index: str | list[str] = "start"):
     """AObench aggregate score per window: the mean of the normalized scores of its evals.
 
-    Only windows that have every eval present in the results are kept, so that all the
+    index: the column(s) identifying a run, e.g. ["target", "start"] for a sparsity sweep.
+
+    Only runs that have every eval present in the results are kept, so that all the
     aggregates average the same evals.
     """
     n_evals = results["eval"].nunique()
-    table = results.pivot(index="start", columns="eval", values="normalized")
+    table = results.pivot(index=index, columns="eval", values="normalized")
     table = table[table.notna().sum(axis=1) == n_evals]
     table.insert(0, "aggregate", table.mean(axis=1))
     return table
+
+
+_INK, _MUTED = "#1f2328", "#6b7280"
+
+
+def _style_axis(ax, title: str) -> None:
+    ax.set_title(title, loc="left", color=_INK, fontsize=10)
+    ax.grid(axis="y", color="#e5e7eb", linewidth=0.8)
+    ax.set_axisbelow(True)
+    ax.spines[["top", "right", "left"]].set_visible(False)
+    ax.tick_params(colors=_MUTED, length=0, labelsize=8)
 
 
 def plot_sweep(results, trained_start: int = TRAINED_WINDOW[0]):
@@ -962,16 +1121,12 @@ def plot_sweep(results, trained_start: int = TRAINED_WINDOW[0]):
     n_rows = math.ceil(len(eval_names) / n_cols)
     fig = plt.figure(figsize=(11, 3.6 + 2.3 * n_rows), constrained_layout=True)
     grid = fig.add_gridspec(1 + n_rows, n_cols, height_ratios=[1.6] + [1] * n_rows)
-    ink, muted, line = "#1f2328", "#6b7280", "#2563eb"
+    ink, muted, line = _INK, _MUTED, "#2563eb"
 
     def draw(ax, column, title, size):
         ax.axvline(trained_start, color=muted, linewidth=1, linestyle=(0, (4, 3)))
         ax.plot(table.index, table[column], color=line, linewidth=2, marker="o", markersize=size)
-        ax.set_title(title, loc="left", color=ink, fontsize=10)
-        ax.grid(axis="y", color="#e5e7eb", linewidth=0.8)
-        ax.set_axisbelow(True)
-        ax.spines[["top", "right", "left"]].set_visible(False)
-        ax.tick_params(colors=muted, length=0, labelsize=8)
+        _style_axis(ax, title)
         ax.set_xticks(list(table.index))
 
     top = fig.add_subplot(grid[0, :])
@@ -997,6 +1152,60 @@ def plot_sweep(results, trained_start: int = TRAINED_WINDOW[0]):
         x=0.01,
         ha="left",
         color=ink,
+        fontsize=12,
+    )
+    return fig
+
+
+def plot_sparsity_sweep(results):
+    """Aggregate score against the sparsity target, one line per window, then one panel per eval.
+
+    results: `collect_results` rows with a `target` column, 0 for the dense model.
+    """
+    import matplotlib.pyplot as plt
+
+    table = aggregate_scores(results, index=["target", "start"])
+    eval_names = [column for column in table.columns if column != "aggregate"]
+    starts = sorted(table.index.get_level_values("start").unique())
+    targets = sorted(table.index.get_level_values("target").unique())
+    # One blue per window, darker with depth
+    palette = ["#93c5fd", "#2563eb", "#1e3a8a"]
+    if len(starts) <= len(palette):
+        colours = dict(zip(starts, palette[len(palette) - len(starts) :], strict=True))
+    else:
+        colours = {start: plt.cm.viridis(i / (len(starts) - 1)) for i, start in enumerate(starts)}
+    n_cols = 3
+    n_rows = math.ceil(len(eval_names) / n_cols)
+    fig = plt.figure(figsize=(11, 3.6 + 2.3 * n_rows), constrained_layout=True)
+    grid = fig.add_gridspec(1 + n_rows, n_cols, height_ratios=[1.6] + [1] * n_rows)
+
+    def draw(ax, column, title, size):
+        for start in starts:
+            values = table.xs(start, level="start")[column]
+            ax.plot(
+                values.index,
+                values,
+                color=colours[start],
+                linewidth=2,
+                marker="o",
+                markersize=size,
+                label=f"layers {start}-{start + len(TRAINED_WINDOW) - 1}",
+            )
+        _style_axis(ax, title)
+        ax.set_xticks(targets)
+        ax.set_xticklabels(["dense" if t == 0 else f"{t}%" for t in targets])
+
+    top = fig.add_subplot(grid[0, :])
+    draw(top, "aggregate", "AObench aggregate score (mean of the normalized evals)", 6)
+    top.set_xlabel("TEAL sparsity target of Qwen3-8B (MACs)", color=_MUTED, fontsize=9)
+    top.legend(frameon=False, fontsize=9, labelcolor=_INK)
+    for i, name in enumerate(eval_names):
+        draw(fig.add_subplot(grid[1 + i // n_cols, i % n_cols]), name, name, 3)
+    fig.suptitle(
+        "Oracle quality when the Qwen3-8B it reads is made sparse by TEAL (the oracle stays dense)",
+        x=0.01,
+        ha="left",
+        color=_INK,
         fontsize=12,
     )
     return fig

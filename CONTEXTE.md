@@ -1,6 +1,6 @@
 # PROCOM : analyser la sparsité d'un LLM avec des Activation Oracles
 
-*Fichier de contexte pour Claude Code, état au 01/12/2026. Peut servir de base à un `CLAUDE.md` à la racine du dépôt. **Mis à jour avant chaque push** : la carte (§0) et le journal (§6) doivent suffire pour savoir quoi ouvrir, sans relire tout le dépôt.*
+*Fichier de contexte pour Claude Code, état au 02/12/2026. Peut servir de base à un `CLAUDE.md` à la racine du dépôt. **Mis à jour avant chaque push** : la carte (§0) et le journal (§6) doivent suffire pour savoir quoi ouvrir, sans relire tout le dépôt.*
 
 Équipe : Léo Beaumont, Maxime Philippon (Max), Mouad Chouki (Momo), Raphaël Azancot (Raph). Encadrant : Bastien Pasdeloup. Fin du projet : mars 2027 (revue 2 en S16, revue 3 en S25).
 
@@ -12,11 +12,12 @@ Dépôt : https://github.com/2MOData/LLM-Activation-Sparsity-Analysis-with-Oracl
 
 | Chemin | Rôle | Symboles clés / à savoir |
 |---|---|---|
-| `src/procom/oracle/aobench.py` | AObench + oracle | `ask_oracle`, `ask_oracle_about_activations` (activations fournies, ex. lues d'un fichier), `shifted_window`, `run_sweep`/`judge_sweep` (reprise), `LocalJudge`, `collect_results`, `plot_sweep` |
+| `src/procom/oracle/aobench.py` | AObench + oracle | `ask_oracle`, `ask_oracle_about_activations` (activations fournies, ex. lues d'un fichier), `shifted_window`, `sparse_target` (cible coupée par TEAL, oracle dense), `run_sweep(..., sparsity_target, n_dense_tokens)`/`judge_sweep` (reprise), `LocalJudge`, `collect_results`, `collect_sparsity`, `aggregate_scores(index=...)`, `plot_sweep`, `plot_sparsity_sweep` |
 | `src/procom/dataset/` | vide | à remplir |
-| `src/procom/sparsity/` | TEAL avec les seuils de RoShift (`teal.py`) | `sparsify(model, target, n_dense_tokens=3, per_token=False)` (bloc `with`, donne un `SparsityRecord` : `overall`, `per_layer`, `per_projection`, `per_token`), `load_thresholds`, `tokens_to_cut` ; voir §3 |
+| `src/procom/sparsity/` | TEAL avec les seuils de RoShift (`teal.py`) | `sparsify(model, target, n_dense_tokens=3, per_token=False, record=None)` (bloc `with`, donne un `SparsityRecord` : `overall`, `per_layer`, `per_projection`, `per_token`, `n_passes`), `new_record` (cumuler plusieurs blocs), `load_thresholds`, `tokens_to_cut` ; voir §3 |
 | `src/procom/activations/` | extraction et enregistrement des activations lues par l'oracle (`saving.py`) | `save_activations`, `load_activations`, `extract_activations`, `adapters_disabled`, `PROJECT_WINDOWS` / `PROJECT_LAYERS` ; format au §2. La règle `activations/` de `.gitignore` (données) a une exception `!src/procom/activations/` |
 | `scripts/aobench_layer_sweep.py` + `scripts/slurm/` | exp. 1 sur cluster | modèle de script : argparse, `--limit`, `--prepare`, reprise |
+| `scripts/aobench_sparsity_sweep.py` + `scripts/slurm/aobench_sparsity_sweep.sbatch` | exp. 2 : AObench sur cible coupée par TEAL | `--targets` (0 = dense), `--starts`, `--n-dense-tokens`, `--check` ; un dossier par réglage ; voir §3 |
 | `notebooks/tutorial_colab_oracle.ipynb` | tuto Colab, **gabarit de style des notebooks** | anglais, badge Colab, §0 Setup identique, hooks retirés dans `finally` |
 | `notebooks/tutorial_saving_activations.ipynb` | démo de l'enregistrement des activations + vérification avec l'oracle v3 | voir §3 |
 | `notebooks/tutorial_teal_sparsity.ipynb` | démo de `procom.sparsity` : réponses dense / sparse et sparsité mesurée sur 2 exemples | voir §3 |
@@ -27,7 +28,7 @@ Dépôt : https://github.com/2MOData/LLM-Activation-Sparsity-Analysis-with-Oracl
 | `RoShift_thresholds/` | seuils TEAL de Qwen3-8B-Base (cibles 25, 40, 50, 60 %) | 1 CSV par cible, 1 ligne par couche, 1 seuil par projection |
 | `results/aobench_layer_sweep/` | résultats exp. 1 | `README.md` résume tout, CSV + figures |
 | `results/dense_token/` | résultats bruts du test des premiers tokens (T4, 8 bits) | `results.csv` (une ligne par prompt et réglage), `sparsity_by_position.csv`, figures ; lecture au §3 |
-| `tests/` | `test_aobench.py` (utilitaires purs), `test_activations.py` (fichiers safetensors, sans modèle), `test_teal.py` (seuils, règle des tokens, moyennes MAC, sans modèle), `test_imports.py` | `uv run pytest` |
+| `tests/` | `test_aobench.py` (utilitaires purs, `sparse_target` avec un faux AObench), `test_activations.py` (fichiers safetensors, sans modèle), `test_teal.py` (seuils, règle des tokens, moyennes MAC, sans modèle), `test_imports.py` | `uv run pytest` |
 
 Sorties locales dans `outputs/` (ignoré par Git).
 
@@ -215,6 +216,16 @@ Attention : la présentation S9 parlait d'un « plateau 20-32 » issu d'un pré-
   - Analyses non prévues dans la règle, donc indicatives. Sparsité par position (tout coupé, 50 %) : **91 % du premier token est coupé**, contre 58 % pour le 3e et 49 à 55 % pour les autres (sauf 48 % à la position 11) : seul le premier token est vraiment à part. Cosinus à 50 % : de 0 à 3, gain de +0,0025 [0,0018 ; 0,0034], meilleur pour 51 prompts sur 60, même sens aux 3 autres cibles ; de 3 à 5, rien (-0,0001 [-0,0013 ; 0,0008]). Gain très petit (0,955 → 0,957).
   - Sparsité MAC au format chat (`n` = 3) : 24,6 / 39,2 / 49,0 / 58,5 % pour les cibles 25 / 40 / 50 / 60 %, par thème AObench de 47 à 52 % à 50 %.
 
+### Expérience 2 : AObench sur cible coupée (`scripts/aobench_sparsity_sweep.py`, Léo, branche `feature/AObench_sparse`) : code prêt, pas encore lancée
+- Même expérience que l'expérience 1 (réglages, juge Qwen3-32B, lots de 32, deux phases, reprise), mais la fenêtre est fixe et c'est la sparsité de la cible qui varie : dense (0), 50, 25, 40, 60 %, `n_dense_tokens` = 3. Fenêtres 21-25 d'abord, puis 16-20 et 26-30 ; l'ordre est fenêtre par fenêtre, pour avoir d'abord toutes les cibles sur 21-25.
+- Branchement (`aobench.sparse_target`) : toutes les lectures de la cible par AObench passent par `base_experiment.collect_target_activations` (vérifié dans le code d'AObench au commit figé : `run_verbalizer` et `run_verbalizer_binary_score` l'appellent ; l'autre lecteur, `materialize_missing_steering_vectors`, ne fait rien ici). Chaque appel est lancé dans `sparsify` : les hooks sont retirés avant que l'oracle génère, l'oracle reste dense.
+- Un dossier par réglage (`outputs/aobench_sparsity_sweep/{dense,target_50,...}/window_AA-BB/`) : `sparsity_target` et `n_dense_tokens` sont dans `sweep_settings.json` et vérifiés comme les autres réglages (absents = dense, donc les dossiers de l'exp. 1 restent valides). Sparsité mesurée enregistrée par (réglage, fenêtre, éval) dans `<eval>_sparsity.json` (comptes bruts compris) ; elle ne porte que sur les couches 0 à la dernière couche lue (AObench arrête la passe là) et sur tous les tokens du contexte sauf les 3 premiers, pas seulement les 20 lus par l'oracle.
+- Garde-fou : si AObench n'a jamais lu la cible par `sparse_target` (zéro passe enregistrée), l'éval est refusée et son résumé supprimé, pour qu'une reprise ne prenne pas des réponses denses pour des réponses coupées.
+- `--check` : réglage « hooks actifs, rien coupé » (`n_dense_tokens` = 10^6) contre le dense ; mêmes scores pour les évals objectives et mêmes réponses mot pour mot pour les évals jugées, sinon code de sortie 1.
+- Sorties : `results.csv` (colonnes de l'exp. 1 + `target`), `sparsity.csv`, `sweep.png` (score agrégé contre la cible, une courbe par fenêtre, puis un panneau par éval), tableau des écarts au dense.
+- Vérifié : tests sans modèle (faux AObench), rapport et figure sur des données factices. **Pas encore lancé sur Qwen3-8B.** Ordre prévu sur le cluster : `--check --starts 21 --limit 10`, puis `--targets 0 50 --starts 21 --limit 10`, puis tout. Coût estimé : ~20 min de génération et ~33 min de notation par (réglage, fenêtre), soit ~13 h pour 5 réglages × 3 fenêtres.
+- Contrôle attendu : le dense sur 21-25 doit redonner les scores de l'expérience 1 (même code, même graine, même taille de lot), à l'indéterminisme du GPU près.
+
 ---
 
 ## 4. Points d'attention
@@ -236,9 +247,7 @@ Priorités immédiates (nov. – déc., S9 à S14) :
    - **Premiers tokens : fait** (valeur 3, §2 et §3). Un prompt plus court que 23 tokens (« Monday, Tuesday, » = 16) laisse l'oracle lire des tokens de gabarit intacts.
 4. **Métriques de sortie** : perplexité, KL dense / sparse, exactitude, sparsité réalisée.
 5. **Module `dataset/`** : générer les 4 thèmes + 2 témoins (+ cas métacognitifs / multi-sauts) et les questions Q1-Q5.
-6. **AObench sur activations coupées** (prochaine branche ; d'abord la fenêtre 21-25, puis les deux autres), pour mesurer la fiabilité de l'oracle hors distribution.
-   - Branchement : toutes les lectures de la cible passent par `base_experiment.collect_target_activations` ; l'envelopper dans `sparsify` (comme `shifted_window` remplace d'autres fonctions) coupe la cible et laisse l'oracle dense. Ajouter la cible et `n_dense_tokens` à `run_sweep` et à `sweep_settings.json` (un dossier par réglage).
-   - Vérification : `n_dense_tokens` très grand (hooks actifs, rien de coupé) doit redonner les réponses denses de 21-25. Garder réglages, juge et taille de lot (32) de l'expérience 1. Coût estimé : ~20 min de génération et ~33 min de notation par cible.
+6. **AObench sur activations coupées** (expérience 2) : code fait (§3), **à lancer sur le cluster** (`--check`, puis essai à 10 exemples, puis tout), puis résultats à écrire dans `results/aobench_sparsity_sweep/` (README, IC par bootstrap apparié : chaque réglage répond aux mêmes exemples).
    - Interprétation : les bonnes réponses sont dans les données d'AObench et plusieurs décrivent le modèle d'origine (`model_answer`, `model_correct`). Un score plus bas peut venir de l'oracle, de l'information effacée, ou d'un modèle coupé qui répondrait autrement ; AObench seul ne les sépare pas.
 7. Ajouter le lien des sorties brutes de l'expérience 1.
 
@@ -248,6 +257,7 @@ Ensuite : passes dense / sparse sur tout le jeu (janvier, revue 2 en S16), puis 
 
 ## 6. Journal (une ligne par push, la plus récente en haut)
 
+- 02/12/2026 · `feature/AObench_sparse` · expérience 2 : `aobench.sparse_target` (cible coupée par TEAL pendant ses lectures, oracle dense), `run_sweep(sparsity_target, n_dense_tokens)` avec sparsité mesurée par éval, `collect_sparsity`, `plot_sparsity_sweep` ; `sparsify(record=...)`, `new_record`, `SparsityRecord.n_passes` ; script `scripts/aobench_sparsity_sweep.py` (+ `--check`) et sbatch ; tests. Pas encore lancée.
 - 01/12/2026 · `feature/TEAL_dense_token_calibration` · ajout de `notebooks/test_dense_tokens.ipynb` (choix de `n_dense_tokens` par la KL dense / sparse sur 60 prompts d'AObench) et de ses résultats (`results/dense_token/`) : valeur retenue 3, désormais par défaut dans `sparsify`, par la règle fixée à l'avance (KL trop bruitée pour départager 0, 3 et 5).
 - 30/11/2026 · `feature/TEAL_implementation` · ajout de TEAL (`src/procom/sparsity/teal.py`, `tests/test_teal.py`) et de la démo `notebooks/tutorial_teal_sparsity.ipynb` ; branchement à AObench décrit au §5.
 - 29/11/2026 · `feature/test_base_thresholds` · ajout `notebooks/test_base_thresholds.ipynb` (test des seuils TEAL de RoShift sur Qwen3-8B) et `RoShift_thresholds/` (CSV) ; §2 recentré sur TEAL (7 projections, seuils de RoShift ; WINA et ablation mises de côté) ; `README.md` mis à jour ; test des premiers tokens noté au §5.

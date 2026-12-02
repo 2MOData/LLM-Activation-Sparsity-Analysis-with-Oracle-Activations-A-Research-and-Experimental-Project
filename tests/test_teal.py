@@ -114,6 +114,7 @@ def test_record_per_token():
         for layer in range(2):
             for projection in range(2):
                 record._add(layer, projection, cut, tokens, 10)
+    assert record.n_passes == 2
     values = record.per_token()
     assert values[0].isnan()
     assert values[1:].tolist() == pytest.approx([0.4, 0.8])

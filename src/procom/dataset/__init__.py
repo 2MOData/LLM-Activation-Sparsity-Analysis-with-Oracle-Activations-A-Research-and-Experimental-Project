@@ -1,1 +1,1 @@
-"""Dataset construction: prompt themes and questions asked to the oracle (owners: Raph, Momo)."""
+"""Four-concept dataset (facts, context, arithmetic, predictable) for activation oracles."""

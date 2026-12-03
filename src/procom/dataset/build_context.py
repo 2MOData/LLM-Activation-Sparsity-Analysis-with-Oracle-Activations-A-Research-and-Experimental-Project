@@ -29,7 +29,7 @@ NAMES = [
 # Neutral places without strong third-party roles (hospital->nurse, restaurant->waiter,
 # school->teacher, store->customer, station->conductor) and objects exchanged between people
 # (avoiding "bone" -> "the dog").
-PLACES = ["garden", "house", "office", "park", "beach", "cabin", "porch", "patio"]
+PLACES = ["garden", "house", "yard", "park", "beach", "cabin", "porch", "patio"]
 OBJECTS = ["ring", "book", "basketball", "computer", "necklace", "drink", "snack"]
 
 # {A} and {B}: the two names in fixed order; {S}: the repeated subject.

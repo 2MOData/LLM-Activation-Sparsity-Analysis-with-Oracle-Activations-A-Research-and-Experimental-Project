@@ -196,14 +196,14 @@ def build() -> list[Example]:
             "language",
             "capital_of^-1 -> language_of",
             TWO_HOP_LANGUAGE,
-            "People in the country whose capital is {c} speak",
+            "In Ireland, people speak English. People in the country whose capital is {c} speak",
             ("P36^-1", "P37"),
         ),
         (
             "language",
             "landmark_country -> language_of",
             TWO_HOP_LANDMARK_LANGUAGE,
-            "People in the country where {c} is located speak",
+            "In Ireland, people speak English. People in the country with {c} speak",
             ("P17", "P37"),
         ),
         (

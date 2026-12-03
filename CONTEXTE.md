@@ -1,6 +1,6 @@
 # PROCOM : analyser la sparsité d'un LLM avec des Activation Oracles
 
-*Fichier de contexte pour Claude Code, état au 02/12/2026. Peut servir de base à un `CLAUDE.md` à la racine du dépôt. **Mis à jour avant chaque push** : la carte (§0) et le journal (§6) doivent suffire pour savoir quoi ouvrir, sans relire tout le dépôt.*
+*Fichier de contexte pour Claude Code, état au 03/12/2026. Peut servir de base à un `CLAUDE.md` à la racine du dépôt. **Mis à jour avant chaque push** : la carte (§0) et le journal (§6) doivent suffire pour savoir quoi ouvrir, sans relire tout le dépôt.*
 
 Équipe : Léo Beaumont, Maxime Philippon (Max), Mouad Chouki (Momo), Raphaël Azancot (Raph). Encadrant : Bastien Pasdeloup. Fin du projet : mars 2027 (revue 2 en S16, revue 3 en S25).
 
@@ -27,6 +27,7 @@ Dépôt : https://github.com/2MOData/LLM-Activation-Sparsity-Analysis-with-Oracl
 | `notebooks/test_dense_tokens.ipynb` | test : combien de premiers tokens laisser intacts (`n_dense_tokens`) ? | voir §3 |
 | `RoShift_thresholds/` | seuils TEAL de Qwen3-8B-Base (cibles 25, 40, 50, 60 %) | 1 CSV par cible, 1 ligne par couche, 1 seuil par projection |
 | `results/aobench_layer_sweep/` | résultats exp. 1 | `README.md` résume tout, CSV + figures |
+| `results/aobench_sparsity_sweep/` | résultats exp. 2 (AObench sur cible coupée) | `README.md` résume tout ; `stats_per_setting.csv` (IC, écart au dense apparié), `answers_changed.csv`, `sparsity.csv`, figures, `scripts/` (load, stats, figures) ; sorties brutes dans `raw/` (ignoré) |
 | `results/dense_token/` | résultats bruts du test des premiers tokens (T4, 8 bits) | `results.csv` (une ligne par prompt et réglage), `sparsity_by_position.csv`, figures ; lecture au §3 |
 | `tests/` | `test_aobench.py` (utilitaires purs, `sparse_target` avec un faux AObench), `test_activations.py` (fichiers safetensors, sans modèle), `test_teal.py` (seuils, règle des tokens, moyennes MAC, sans modèle), `test_imports.py` | `uv run pytest` |
 
@@ -216,15 +217,32 @@ Attention : la présentation S9 parlait d'un « plateau 20-32 » issu d'un pré-
   - Analyses non prévues dans la règle, donc indicatives. Sparsité par position (tout coupé, 50 %) : **91 % du premier token est coupé**, contre 58 % pour le 3e et 49 à 55 % pour les autres (sauf 48 % à la position 11) : seul le premier token est vraiment à part. Cosinus à 50 % : de 0 à 3, gain de +0,0025 [0,0018 ; 0,0034], meilleur pour 51 prompts sur 60, même sens aux 3 autres cibles ; de 3 à 5, rien (-0,0001 [-0,0013 ; 0,0008]). Gain très petit (0,955 → 0,957).
   - Sparsité MAC au format chat (`n` = 3) : 24,6 / 39,2 / 49,0 / 58,5 % pour les cibles 25 / 40 / 50 / 60 %, par thème AObench de 47 à 52 % à 50 %.
 
-### Expérience 2 : AObench sur cible coupée (`scripts/aobench_sparsity_sweep.py`, Léo, branche `feature/AObench_sparse`) : code prêt, pas encore lancée
+### Expérience 2 : AObench sur cible coupée (terminée, `results/aobench_sparsity_sweep/`, Léo, branche `feature/AObench_sparse`)
+**Résultat (job 89010, 1 A100, 2-3/12/2026)** : à 25 %, aucun changement sur aucune fenêtre ; à partir de 50 % le score baisse, net partout à 60 % (-5 à -9 %). La fenêtre d'entraînement 21-25 tient le mieux (à 50 %, écart non distinguable de zéro). Pire perte (-0,047, 26-30 à 60 %) ≈ décaler l'oracle d'une fenêtre (exp. 1). **L'oracle reste utilisable sur le modèle coupé**, avec une perte modérée et connue à partir de 50 %.
+
+| Écart de l'agrégat au dense (IC apparié à 95 %) | 16-20 | 21-25 | 26-30 |
+|---|---|---|---|
+| dense (score) | 0,516 | 0,570 | 0,531 |
+| 25 % | -0,005 [-0,020 ; 0,012] | +0,002 [-0,006 ; 0,011] | -0,007 [-0,016 ; 0,001] |
+| 40 % | +0,002 [-0,012 ; 0,018] | +0,004 [-0,013 ; 0,017] | **-0,025** [-0,042 ; -0,010] |
+| 50 % | **-0,022** [-0,040 ; -0,003] | -0,010 [-0,029 ; 0,005] | **-0,026** [-0,048 ; -0,006] |
+| 60 % | **-0,033** [-0,050 ; -0,017] | **-0,026** [-0,053 ; -0,006] | **-0,047** [-0,076 ; -0,021] |
+
+- La perte vient surtout des évals sans juge : `sycophancy` (-0,06 à -0,10 à 50 et 60 %, toutes fenêtres), `mmlu_prediction` (16-20 : -0,10 / -0,14 ; 26-30 à 60 % : -0,12). Les évals jugées ne bougent pas sur 16-20 et 21-25, un peu sur 26-30 (`hallucination` -0,067 à 60 %).
+- Les réponses de l'oracle changent pourtant beaucoup : dès 25 %, 69 à 87 % des réponses libres diffèrent mot pour mot du dense (93 à 99 % à 60 %). À 25 et 40 %, les nouvelles réponses sont aussi bonnes.
+- Sparsité mesurée (couches 0 à la dernière lue, tokens coupés) : ~27 / 42 / 52 / 61 % pour 25 / 40 / 50 / 60 % ; dépend des prompts (à 50 %, 21-25 : 46 % sur `mmlu_prediction`, 53,5 % sur les longues traces des évals jugées).
+- Vérifications : run complet (135 évals notées, hooks actifs sur toutes les évals coupées) ; le dense redonne l'exp. 1 (évals sans juge identiques, réponses de l'oracle identiques mot pour mot ; 23 verdicts du juge sur ~5 000 changent, bruit du juge : agrégat ±0,0013). Deux reprises après préemption, pendant la notation de `target_25/window_16-20`, renotées depuis les réponses sauvées (juge glouton) ; aucune génération interrompue.
+- Limites : étiquettes d'AObench faites sur le modèle dense (un score plus bas peut venir de l'information effacée, de l'oracle hors distribution ou d'une étiquette qui ne décrit plus le modèle coupé) ; nombreuses comparaisons (quelques `*` attendus par hasard) ; réserves du juge de l'exp. 1.
+- Le message « Local judge: 0 of N answers... » après chaque notation était normal : N cumulait les réponses depuis le chargement du juge. Corrigé (compte par appel), et `--open-mode=append` ajouté aux sbatch pour qu'une remise en file n'efface plus le log.
+
+Mise en œuvre :
 - Même expérience que l'expérience 1 (réglages, juge Qwen3-32B, lots de 32, deux phases, reprise), mais la fenêtre est fixe et c'est la sparsité de la cible qui varie : dense (0), 50, 25, 40, 60 %, `n_dense_tokens` = 3. Fenêtres 21-25 d'abord, puis 16-20 et 26-30 ; l'ordre est fenêtre par fenêtre, pour avoir d'abord toutes les cibles sur 21-25.
 - Branchement (`aobench.sparse_target`) : toutes les lectures de la cible par AObench passent par `base_experiment.collect_target_activations` (vérifié dans le code d'AObench au commit figé : `run_verbalizer` et `run_verbalizer_binary_score` l'appellent ; l'autre lecteur, `materialize_missing_steering_vectors`, ne fait rien ici). Chaque appel est lancé dans `sparsify` : les hooks sont retirés avant que l'oracle génère, l'oracle reste dense.
 - Un dossier par réglage (`outputs/aobench_sparsity_sweep/{dense,target_50,...}/window_AA-BB/`) : `sparsity_target` et `n_dense_tokens` sont dans `sweep_settings.json` et vérifiés comme les autres réglages (absents = dense, donc les dossiers de l'exp. 1 restent valides). Sparsité mesurée enregistrée par (réglage, fenêtre, éval) dans `<eval>_sparsity.json` (comptes bruts compris) ; elle ne porte que sur les couches 0 à la dernière couche lue (AObench arrête la passe là) et sur tous les tokens du contexte sauf les 3 premiers, pas seulement les 20 lus par l'oracle.
 - Garde-fou : si AObench n'a jamais lu la cible par `sparse_target` (zéro passe enregistrée), l'éval est refusée et son résumé supprimé, pour qu'une reprise ne prenne pas des réponses denses pour des réponses coupées.
 - `--check` : réglage « hooks actifs, rien coupé » (`n_dense_tokens` = 10^6) contre le dense ; mêmes scores pour les évals objectives et mêmes réponses mot pour mot pour les évals jugées, sinon code de sortie 1.
 - Sorties : `results.csv` (colonnes de l'exp. 1 + `target`), `sparsity.csv`, `sweep.png` (score agrégé contre la cible, une courbe par fenêtre, puis un panneau par éval), tableau des écarts au dense.
-- Vérifié : tests sans modèle (faux AObench), rapport et figure sur des données factices. **Pas encore lancé sur Qwen3-8B.** Ordre prévu sur le cluster : `--check --starts 21 --limit 10`, puis `--targets 0 50 --starts 21 --limit 10`, puis tout. Coût estimé : ~20 min de génération et ~33 min de notation par (réglage, fenêtre), soit ~13 h pour 5 réglages × 3 fenêtres.
-- Contrôle attendu : le dense sur 21-25 doit redonner les scores de l'expérience 1 (même code, même graine, même taille de lot), à l'indéterminisme du GPU près.
+- Tests sans modèle (faux AObench) ; analyse par bootstrap par problème, apparié entre réglages (`results/aobench_sparsity_sweep/scripts/`, adaptés de l'exp. 1).
 
 ---
 
@@ -247,9 +265,8 @@ Priorités immédiates (nov. – déc., S9 à S14) :
    - **Premiers tokens : fait** (valeur 3, §2 et §3). Un prompt plus court que 23 tokens (« Monday, Tuesday, » = 16) laisse l'oracle lire des tokens de gabarit intacts.
 4. **Métriques de sortie** : perplexité, KL dense / sparse, exactitude, sparsité réalisée.
 5. **Module `dataset/`** : générer les 4 thèmes + 2 témoins (+ cas métacognitifs / multi-sauts) et les questions Q1-Q5.
-6. **AObench sur activations coupées** (expérience 2) : code fait (§3), **à lancer sur le cluster** (`--check`, puis essai à 10 exemples, puis tout), puis résultats à écrire dans `results/aobench_sparsity_sweep/` (README, IC par bootstrap apparié : chaque réglage répond aux mêmes exemples).
-   - Interprétation : les bonnes réponses sont dans les données d'AObench et plusieurs décrivent le modèle d'origine (`model_answer`, `model_correct`). Un score plus bas peut venir de l'oracle, de l'information effacée, ou d'un modèle coupé qui répondrait autrement ; AObench seul ne les sépare pas.
-7. Ajouter le lien des sorties brutes de l'expérience 1.
+6. **AObench sur activations coupées** (expérience 2) : **fait** (§3). L'oracle reste utilisable ; à 50-60 %, tenir compte d'une perte de 2 à 5 points d'agrégat. Pour séparer information effacée / oracle hors distribution / étiquettes du dense, il faudra les contrôles (masque aléatoire, bruit de même norme) et nos propres données.
+7. Ajouter le lien des sorties brutes des expériences 1 et 2 (`raw/` de chaque dossier de résultats).
 
 Ensuite : passes dense / sparse sur tout le jeu (janvier, revue 2 en S16), puis analyses RQ1, RQ2, RQ3, démonstrateur et article (février – mars, revue 3 en S25).
 
@@ -257,6 +274,7 @@ Ensuite : passes dense / sparse sur tout le jeu (janvier, revue 2 en S16), puis 
 
 ## 6. Journal (une ligne par push, la plus récente en haut)
 
+- 03/12/2026 · `feature/AObench_sparse` · résultats de l'expérience 2 (`results/aobench_sparsity_sweep/` : README, stats par bootstrap apparié, figures, scripts ; sorties brutes dans `raw/`, ignoré) ; message du juge compté par appel ; `--open-mode=append` dans les sbatch.
 - 02/12/2026 · `feature/AObench_sparse` · expérience 2 : `aobench.sparse_target` (cible coupée par TEAL pendant ses lectures, oracle dense), `run_sweep(sparsity_target, n_dense_tokens)` avec sparsité mesurée par éval, `collect_sparsity`, `plot_sparsity_sweep` ; `sparsify(record=...)`, `new_record`, `SparsityRecord.n_passes` ; script `scripts/aobench_sparsity_sweep.py` (+ `--check`) et sbatch ; tests. Pas encore lancée.
 - 01/12/2026 · `feature/TEAL_dense_token_calibration` · ajout de `notebooks/test_dense_tokens.ipynb` (choix de `n_dense_tokens` par la KL dense / sparse sur 60 prompts d'AObench) et de ses résultats (`results/dense_token/`) : valeur retenue 3, désormais par défaut dans `sparsify`, par la règle fixée à l'avance (KL trop bruitée pour départager 0, 3 et 5).
 - 30/11/2026 · `feature/TEAL_implementation` · ajout de TEAL (`src/procom/sparsity/teal.py`, `tests/test_teal.py`) et de la démo `notebooks/tutorial_teal_sparsity.ipynb` ; branchement à AObench décrit au §5.

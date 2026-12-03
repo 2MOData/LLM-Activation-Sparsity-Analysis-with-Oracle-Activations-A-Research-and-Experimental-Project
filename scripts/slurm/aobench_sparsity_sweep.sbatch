@@ -24,6 +24,8 @@
 #SBATCH --mem=64G
 #SBATCH --time=3-00:00:00
 #SBATCH --output=logs/%x-%j.out
+# Append after a preemption and requeue, instead of erasing the log of the earlier attempts
+#SBATCH --open-mode=append
 
 set -euo pipefail
 cd "${SLURM_SUBMIT_DIR:-.}"

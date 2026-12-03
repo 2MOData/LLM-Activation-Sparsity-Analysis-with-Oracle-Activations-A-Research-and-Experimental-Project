@@ -717,6 +717,9 @@ def _run_tasks(todo: list[tuple[int, str]], n_done: int, durations, run_one, out
     from tqdm.auto import tqdm
 
     failures = []
+    # The judge's counts cover every call since it was loaded: keep those of this call only
+    judged_before = len(_local_judge.answers) if _local_judge is not None else 0
+    unparsed_before = len(_local_judge.unparsed) if _local_judge is not None else 0
     bar = tqdm(
         total=n_done + len(todo),
         initial=n_done,
@@ -748,10 +751,12 @@ def _run_tasks(todo: list[tuple[int, str]], n_done: int, durations, run_one, out
     bar.close()
     if failures:
         print(f"{len(failures)} evals failed (details in each window's log.txt). Rerun to retry.")
-    if _local_judge is not None and _local_judge.answers:
+    n_judged = len(_local_judge.answers) - judged_before if _local_judge is not None else 0
+    if n_judged:
+        n_unparsed = len(_local_judge.unparsed) - unparsed_before
         print(
-            f"Local judge: {len(_local_judge.unparsed)} of {len(_local_judge.answers)} answers "
-            "held no readable verdict; AObench leaves those examples out of the scores."
+            f"Local judge: {n_unparsed} of the {n_judged} answers graded here held no readable "
+            "verdict; AObench leaves those examples out of the scores."
         )
 
 

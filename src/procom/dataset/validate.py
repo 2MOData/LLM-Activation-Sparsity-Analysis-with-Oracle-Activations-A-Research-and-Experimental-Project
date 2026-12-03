@@ -14,7 +14,14 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
-from .schema import DATA_DIR, N_EXAMPLES, N_PAIRS, SEED, THEMES, check_schema, target_in_prompt
+from .schema import (
+    DATA_DIR,
+    EXPECTED_PAIRS_BY_THEME,
+    SEED,
+    THEMES,
+    check_schema,
+    target_in_prompt,
+)
 
 YES_RATE_MIN, YES_RATE_MAX = 0.45, 0.55
 ARITH_RE = re.compile(r"^(\d+) ([+-]) (\d+) = $")
@@ -67,13 +74,15 @@ def validate_rows(rows: list[dict[str, Any]]) -> list[str]:
 
     for theme in THEMES:
         tr = [r for r in rows if r["theme"] == theme]
-        if len(tr) != N_EXAMPLES:
-            errors.append(f"{theme}: {len(tr)} examples, expected {N_EXAMPLES}")
+        expected_pairs = EXPECTED_PAIRS_BY_THEME[theme]
+        expected_examples = 2 * expected_pairs
+        if len(tr) != expected_examples:
+            errors.append(f"{theme}: {len(tr)} examples, expected {expected_examples}")
         pairs: dict[str, list[dict]] = defaultdict(list)
         for r in tr:
             pairs[r["pair_id"]].append(r)
-        if len(pairs) != N_PAIRS:
-            errors.append(f"{theme}: {len(pairs)} pairs, expected {N_PAIRS}")
+        if len(pairs) != expected_pairs:
+            errors.append(f"{theme}: {len(pairs)} pairs, expected {expected_pairs}")
         for pid, members in pairs.items():
             if len(members) != 2:
                 errors.append(f"{pid}: {len(members)} members, expected 2")

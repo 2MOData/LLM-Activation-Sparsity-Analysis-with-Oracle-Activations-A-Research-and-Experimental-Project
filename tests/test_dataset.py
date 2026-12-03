@@ -20,5 +20,5 @@ def test_dataset_build_is_deterministic_and_valid(tmp_path):
     assert (out1 / "stats.json").read_text("utf-8") == (out2 / "stats.json").read_text("utf-8")
 
     rows = [json.loads(line) for line in (out1 / "all.jsonl").read_text("utf-8").splitlines()]
-    assert len(rows) == 400
+    assert len(rows) == 420
     assert validate.validate_rows(rows) == []

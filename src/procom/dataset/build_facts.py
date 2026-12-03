@@ -73,17 +73,32 @@ CURRENCY_OF = [
     (("Kenya", "shilling"), ("Indonesia", "rupiah")),
 ]
 
-# Two-hop: capital -> (bridge) country -> currency or language.
-# Entries: (capital, bridge country, object).
+# Two-hop: capital -> (bridge) country -> currency or language,
+# and landmark -> (bridge) country -> language or capital.
+# Entries: (subject, bridge country, object).
 TWO_HOP_CURRENCY = [
     (("Tokyo", "Japan", "yen"), ("Moscow", "Russia", "ruble")),
     (("Bangkok", "Thailand", "baht"), ("Stockholm", "Sweden", "krona")),
     (("Seoul", "South Korea", "won"), ("Budapest", "Hungary", "forint")),
+    (("Beijing", "China", "yuan"), ("New Delhi", "India", "rupee")),
+    (("Mexico City", "Mexico", "peso"), ("Cairo", "Egypt", "pound")),
 ]
 TWO_HOP_LANGUAGE = [
     (("Lisbon", "Portugal", "Portuguese"), ("Warsaw", "Poland", "Polish")),
     (("Athens", "Greece", "Greek"), ("Ankara", "Turkey", "Turkish")),
     (("Tehran", "Iran", "Persian"), ("Hanoi", "Vietnam", "Vietnamese")),
+    (("Tokyo", "Japan", "Japanese"), ("Seoul", "South Korea", "Korean")),
+    (("Rome", "Italy", "Italian"), ("Paris", "France", "French")),
+]
+TWO_HOP_LANDMARK_LANGUAGE = [
+    (("the Eiffel Tower", "France", "French"), ("the Prado Museum", "Spain", "Spanish")),
+    (("the Colosseum", "Italy", "Italian"), ("the Brandenburg Gate", "Germany", "German")),
+    (("Mount Fuji", "Japan", "Japanese"), ("the Kremlin", "Russia", "Russian")),
+]
+TWO_HOP_LANDMARK_CAPITAL = [
+    (("the Eiffel Tower", "France", "Paris"), ("the Colosseum", "Italy", "Rome")),
+    (("Big Ben", "the United Kingdom", "London"), ("the Brandenburg Gate", "Germany", "Berlin")),
+    (("the Acropolis", "Greece", "Athens"), ("the Kremlin", "Russia", "Moscow")),
 ]
 
 # Closest Wikidata property, for documentation only (Wikidata is not queried).
@@ -111,9 +126,10 @@ def _pool(answer_type: str) -> list[str]:
     """All objects of one answer type, in a stable order, without duplicates."""
     if answer_type == "city":
         items = [o for p in CAPITAL_OF + LANDMARK_CITY for _, o in p]
+        items += [o for p in TWO_HOP_LANDMARK_CAPITAL for *_, o in p]
     elif answer_type == "language":
         items = [o for p in LANGUAGE_OF for _, o in p]
-        items += [o for p in TWO_HOP_LANGUAGE for *_, o in p]
+        items += [o for p in TWO_HOP_LANGUAGE + TWO_HOP_LANDMARK_LANGUAGE for *_, o in p]
     else:
         items = [o for p in CURRENCY_OF for _, o in p]
         items += [o for p in TWO_HOP_CURRENCY for *_, o in p]
@@ -171,18 +187,34 @@ def build() -> list[Example]:
     two_hop = [
         (
             "currency",
+            "capital_of^-1 -> currency_of",
             TWO_HOP_CURRENCY,
             "Poland uses the zloty. The country whose capital is {c} uses the",
             ("P36^-1", "P38"),
         ),
         (
             "language",
+            "capital_of^-1 -> language_of",
             TWO_HOP_LANGUAGE,
             "People in the country whose capital is {c} speak",
             ("P36^-1", "P37"),
         ),
+        (
+            "language",
+            "landmark_country -> language_of",
+            TWO_HOP_LANDMARK_LANGUAGE,
+            "People in the country where {c} is located speak",
+            ("P17", "P37"),
+        ),
+        (
+            "city",
+            "landmark_country -> capital_of",
+            TWO_HOP_LANDMARK_CAPITAL,
+            "Poland's capital is Warsaw. The capital of the country with {c} is",
+            ("P17", "P36"),
+        ),
     ]
-    for answer_type, pairs, template, props in two_hop:
+    for answer_type, relation, pairs, template, props in two_hop:
         for pair in pairs:
             items = [
                 {
@@ -191,7 +223,7 @@ def build() -> list[Example]:
                     "meta": {
                         "subject": c,
                         "bridge_entity": bridge,
-                        "relation": f"capital_of^-1 -> {answer_type}_of",
+                        "relation": relation,
                         "object": o,
                         "wikidata_property": list(props),
                         "hops": 2,

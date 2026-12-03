@@ -11,6 +11,13 @@ THEMES = ("facts", "context", "arithmetic", "predictable")
 SEED = 2026
 N_PAIRS = 50
 N_EXAMPLES = 2 * N_PAIRS
+# `facts` carries 10 extra two-hop pairs (60 pairs = 120 examples) for multi-hop analysis (RQ1).
+EXPECTED_PAIRS_BY_THEME = {
+    "facts": 60,
+    "context": N_PAIRS,
+    "arithmetic": N_PAIRS,
+    "predictable": N_PAIRS,
+}
 # Oracle reading window: AObench default (activations of the last 20 tokens of the prompt,
 # Bauer et al. 2026). Every prompt here is <= 20 Qwen3 tokens, so the whole prompt is read.
 READ_POSITION = "last_20"

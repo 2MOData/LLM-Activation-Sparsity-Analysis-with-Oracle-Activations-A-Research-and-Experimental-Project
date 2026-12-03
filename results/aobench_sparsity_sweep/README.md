@@ -128,8 +128,9 @@ evals left without the two that stay near their ceiling.
 ## Raw outputs
 
 The per-example outputs of every run (oracle answers, judge verdicts, sparsity files, AObench
-logs, the Slurm log; about 93 MB) are not versioned in Git. They are available at: TODO (add the
-link).
+logs, the Slurm log; about 93 MB) are not versioned in Git. They are available as a release
+asset:
+[`aobench_sparsity_sweep.zip`](https://github.com/2MOData/LLM-Activation-Sparsity-Analysis-with-Oracle-Activations-A-Research-and-Experimental-Project/releases/download/raw_results_sparsity_sweep/aobench_sparsity_sweep.zip).
 
 ## Reproducing the statistics and figures
 

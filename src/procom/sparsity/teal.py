@@ -6,7 +6,7 @@ thresholds are those RoShift (arXiv:2611.20549) computed for Qwen3-8B-Base, one 
 projection, for 4 sparsity targets. They also work on Qwen3-8B, the model we study: see
 notebooks/test_base_thresholds.ipynb.
 
-    with sparsify(model, target=50, n_dense_tokens=3) as record:
+    with sparsify(model, target=50) as record:
         model(**inputs)
     print(record.overall())
 
@@ -29,6 +29,10 @@ TARGETS = (25, 40, 50, 60)  # sparsity targets, in % of the MACs
 PROJECTIONS = ("q", "k", "v", "o", "gate", "up", "down")
 N_LAYERS = 36  # of Qwen3-8B, the only model the thresholds are made for
 D_MODEL = 4096
+
+# First tokens of each text left intact by default: in a chat prompt, those of the template before
+# the content (`<|im_start|>user\n`). See notebooks/test_dense_tokens.ipynb.
+N_DENSE_TOKENS = 3
 
 # At the root of the repo, which is found because the package is installed in editable mode
 THRESHOLDS_DIR = Path(__file__).resolve().parents[3] / "RoShift_thresholds"
@@ -150,13 +154,13 @@ class SparsityRecord:
 
 @contextlib.contextmanager
 def sparsify(
-    model, target: int, *, n_dense_tokens: int, per_token: bool = False
+    model, target: int, *, n_dense_tokens: int = N_DENSE_TOKENS, per_token: bool = False
 ) -> Iterator[SparsityRecord]:
     """Inside this block, the model is sparse: TEAL cuts the inputs of its projections.
 
     target: sparsity target in %, one of TARGETS.
-    n_dense_tokens: number of tokens left intact at the start of each text. 0 cuts every token,
-        the length of the prompt cuts the generated tokens only.
+    n_dense_tokens: number of tokens left intact at the start of each text (3 by default). 0 cuts
+        every token, the length of the prompt cuts the generated tokens only.
     per_token: also records the sparsity of each token (one text at a time).
 
     Yields the `SparsityRecord` of what is cut. Works with padded batches and with `generate`.

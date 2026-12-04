@@ -6,6 +6,7 @@ from procom.sparsity.teal import (
     SparsityRecord,
     get_projection,
     load_thresholds,
+    new_record,
     sparsify,
     tokens_to_cut,
 )
@@ -16,6 +17,7 @@ __all__ = [
     "SparsityRecord",
     "get_projection",
     "load_thresholds",
+    "new_record",
     "sparsify",
     "tokens_to_cut",
 ]

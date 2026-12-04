@@ -85,6 +85,24 @@ If `.venv/bin/python` points to `/homes`, run `rm -rf .venv && uv sync` with `cl
 6. **Use its timings to size the real run**, then submit without the small-size options. Options
    given to `sbatch` on the command line override the `#SBATCH` lines of the file.
 
+## Experiment 2: AObench on a sparse target
+
+[`aobench_sparsity_sweep.sbatch`](aobench_sparsity_sweep.sbatch) runs
+`scripts/aobench_sparsity_sweep.py`: the same AObench run as the layer sweep, with Qwen3-8B made
+sparse by TEAL while the oracle reads it (dense, then 50, 25, 40, 60 %; windows 21-25, then 16-20
+and 26-30). `--prepare` downloads the same models as the layer sweep. Order of the runs:
+
+```bash
+# 1. the hooks touch nothing but the target: answers with hooks that cut nothing = dense answers
+sbatch --qos=low --time=04:00:00 scripts/slurm/aobench_sparsity_sweep.sbatch --check --starts 21 --limit 10
+# 2. the whole pipeline, judge included, on two settings
+sbatch --qos=low --time=04:00:00 scripts/slurm/aobench_sparsity_sweep.sbatch --targets 0 50 --starts 21 --limit 10
+# 3. the full experiment
+sbatch --qos=low scripts/slurm/aobench_sparsity_sweep.sbatch
+```
+
+The check prints `Check passed` and the job exits with code 0, or `CHECK FAILED` and code 1.
+
 ## Following a job
 
 ```bash

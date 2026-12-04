@@ -93,6 +93,7 @@ class SparsityRecord:
 
     cut, seen: (n_layers, n_projections) input entries set to zero, and input entries in total.
     macs: (n_projections,) size of the weight matrix of each projection, same in every layer.
+    n_passes: forward passes of the model recorded, including those where nothing was cut.
     """
 
     def __init__(self, n_layers: int, macs: torch.Tensor, device=None, per_token: bool = False):
@@ -101,10 +102,12 @@ class SparsityRecord:
         self.seen = torch.zeros(shape, dtype=torch.long, device=device)
         self.macs = macs.double().cpu()
         self._per_token = per_token
+        self.n_passes = 0
         # One tensor (n_layers, n_projections, n_tokens) per forward pass
         self._passes: list[torch.Tensor] = []
 
     def _start_pass(self, tokens: torch.Tensor) -> None:
+        self.n_passes += 1
         if self._per_token:
             if len(tokens) != 1:
                 raise ValueError("per_token=True needs a batch of one text")
@@ -152,9 +155,30 @@ class SparsityRecord:
         return self._weighted(fractions).nanmean(dim=0)
 
 
+def _decoder_and_macs(model):
+    """The decoder of Qwen3-8B and the size of the weight matrix of each projection."""
+    decoder = _base_model(model).model
+    modules = [get_projection(decoder.layers[0], name) for name in PROJECTIONS]
+    if len(decoder.layers) != N_LAYERS or modules[0].in_features != D_MODEL:
+        raise ValueError("the thresholds are those of Qwen3-8B, this is another model")
+    macs = torch.tensor([module.in_features * module.out_features for module in modules])
+    return decoder, macs
+
+
+def new_record(model, per_token: bool = False) -> SparsityRecord:
+    """An empty record for `model`, to add up several `sparsify` blocks (pass it as `record`)."""
+    decoder, macs = _decoder_and_macs(model)
+    return SparsityRecord(len(decoder.layers), macs, next(decoder.parameters()).device, per_token)
+
+
 @contextlib.contextmanager
 def sparsify(
-    model, target: int, *, n_dense_tokens: int = N_DENSE_TOKENS, per_token: bool = False
+    model,
+    target: int,
+    *,
+    n_dense_tokens: int = N_DENSE_TOKENS,
+    per_token: bool = False,
+    record: SparsityRecord | None = None,
 ) -> Iterator[SparsityRecord]:
     """Inside this block, the model is sparse: TEAL cuts the inputs of its projections.
 
@@ -162,6 +186,8 @@ def sparsify(
     n_dense_tokens: number of tokens left intact at the start of each text (3 by default). 0 cuts
         every token, the length of the prompt cuts the generated tokens only.
     per_token: also records the sparsity of each token (one text at a time).
+    record: a record to add to (from `new_record`), to sum several blocks; it then decides
+        `per_token`. By default, a new record.
 
     Yields the `SparsityRecord` of what is cut. Works with padded batches and with `generate`.
 
@@ -172,15 +198,14 @@ def sparsify(
     if n_dense_tokens < 0:
         raise ValueError("n_dense_tokens must be >= 0")
     thresholds = load_thresholds(target).to_numpy()
-    decoder = _base_model(model).model
+    decoder, macs = _decoder_and_macs(model)
     blocks = decoder.layers
-    modules = [get_projection(blocks[0], name) for name in PROJECTIONS]
-    if len(blocks) != N_LAYERS or modules[0].in_features != D_MODEL:
-        raise ValueError("the thresholds are those of Qwen3-8B, this is another model")
-
-    macs = torch.tensor([module.in_features * module.out_features for module in modules])
-    device = next(decoder.parameters()).device
-    record = SparsityRecord(len(blocks), macs, device, per_token)
+    if record is None:
+        record = SparsityRecord(len(blocks), macs, next(decoder.parameters()).device, per_token)
+    elif record.cut.shape != (len(blocks), len(macs)) or not torch.equal(
+        record.macs, macs.double()
+    ):
+        raise ValueError("this record was made for another model")
     tokens = None  # the tokens cut in the current forward pass, (batch, n_tokens)
 
     def choose_tokens(module, args, kwargs):  # runs before the first layer

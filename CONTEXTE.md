@@ -1,6 +1,6 @@
 # PROCOM : analyser la sparsité d'un LLM avec des Activation Oracles
 
-*Fichier de contexte pour Claude Code, état au 04/12/2026. Peut servir de base à un `CLAUDE.md` à la racine du dépôt. **Mis à jour avant chaque push** : la carte (§0) et le journal (§6) doivent suffire pour savoir quoi ouvrir, sans relire tout le dépôt.*
+*Fichier de contexte pour Claude Code, état au 11/12/2026. Peut servir de base à un `CLAUDE.md` à la racine du dépôt. **Mis à jour avant chaque push** : la carte (§0) et le journal (§6) doivent suffire pour savoir quoi ouvrir, sans relire tout le dépôt.*
 
 Équipe : Léo Beaumont, Maxime Philippon (Max), Mouad Chouki (Momo), Raphaël Azancot (Raph). Encadrant : Bastien Pasdeloup. Fin du projet : mars 2027 (revue 2 en S16, revue 3 en S25).
 
@@ -13,7 +13,8 @@ Dépôt : https://github.com/2MOData/LLM-Activation-Sparsity-Analysis-with-Oracl
 | Chemin | Rôle | Symboles clés / à savoir |
 |---|---|---|
 | `src/procom/oracle/aobench.py` | AObench + oracle | `ask_oracle`, `ask_oracle_about_activations` (activations fournies, ex. lues d'un fichier), `shifted_window`, `sparse_target` (cible coupée par TEAL, oracle dense), `run_sweep(..., sparsity_target, n_dense_tokens)`/`judge_sweep` (reprise), `LocalJudge`, `collect_results`, `collect_sparsity`, `aggregate_scores(index=...)`, `plot_sweep`, `plot_sparsity_sweep` |
-| `src/procom/dataset/` | vide | à remplir |
+| `src/procom/dataset/` | jeu de données à 4 thèmes (`facts`, `context`, `arithmetic`, `predictable`), 420 exemples, généré par code (Max) | `python -m procom.dataset.build_all` écrit `data/concepts/` (`<thème>.jsonl`, `all.jsonl`, `all.csv`, `stats.json` ; ignoré par Git, se reconstruit à l'identique) ; `python -m procom.dataset.validate` ; `schema.py` (`Example`, `OracleQuestion`, `THEMES`, `check_schema`) ; `tokens.py` (cache du tokenizer, `data/concepts/token_cache.json`) ; `filter_with_model.py` (exactitude du modèle dense, GPU ; fait en partie double emploi avec la vérification du script ci-dessous) ; voir §2 et §3 |
+| `scripts/save_dataset_activations.py` + `scripts/slurm/save_dataset_activations.sbatch` | activations denses du jeu de données + vérification des réponses du modèle (Max), **lancé sur le cluster** | `--input` (défaut `data/all.jsonl`, alors que `build_all` écrit `data/concepts/all.jsonl`), `--limit`, `--prepare`, `--themes`, reprise ; sorties dans `outputs/dataset_activations/` : `activations/` (format de `procom.activations`), `validations/`, `validation.jsonl`, `all_validated.jsonl`, `summary.json` ; voir §3 |
 | `src/procom/sparsity/` | TEAL avec les seuils de RoShift (`teal.py`) | `sparsify(model, target, n_dense_tokens=3, per_token=False, record=None)` (bloc `with`, donne un `SparsityRecord` : `overall`, `per_layer`, `per_projection`, `per_token`, `n_passes`), `new_record` (cumuler plusieurs blocs), `load_thresholds`, `tokens_to_cut` ; voir §3 |
 | `src/procom/activations/` | extraction et enregistrement des activations lues par l'oracle (`saving.py`) | `save_activations`, `load_activations`, `extract_activations`, `adapters_disabled`, `PROJECT_WINDOWS` / `PROJECT_LAYERS` ; format au §2. La règle `activations/` de `.gitignore` (données) a une exception `!src/procom/activations/` |
 | `scripts/aobench_layer_sweep.py` + `scripts/slurm/` | exp. 1 sur cluster | modèle de script : argparse, `--limit`, `--prepare`, reprise |
@@ -30,7 +31,7 @@ Dépôt : https://github.com/2MOData/LLM-Activation-Sparsity-Analysis-with-Oracl
 | `results/aobench_sparsity_sweep/` | résultats exp. 2 (AObench sur cible coupée) | `README.md` résume tout ; `stats_per_setting.csv` (IC, écart au dense apparié), `answers_changed.csv`, `sparsity.csv`, figures, `scripts/` (load, stats, figures) ; sorties brutes dans `raw/` (ignoré) |
 | `results/dense_token/` | résultats bruts du test des premiers tokens (T4, 8 bits) | `results.csv` (une ligne par prompt et réglage), `sparsity_by_position.csv`, figures ; lecture au §3 |
 | Article (Overleaf, hors dépôt) | rédaction en LaTeX, gabarit NeurIPS 2026 `[preprint]` | état au §3 « Article » |
-| `tests/` | `test_aobench.py` (utilitaires purs, `sparse_target` avec un faux AObench), `test_activations.py` (fichiers safetensors, sans modèle), `test_teal.py` (seuils, règle des tokens, moyennes MAC, sans modèle), `test_imports.py` | `uv run pytest` |
+| `tests/` | `test_aobench.py` (utilitaires purs, `sparse_target` avec un faux AObench), `test_activations.py` (fichiers safetensors, sans modèle), `test_teal.py` (seuils, règle des tokens, moyennes MAC, sans modèle), `test_dataset.py` (jeu reproductible et valide, 420 exemples), `test_save_dataset_activations.py` (utilitaires du script, sans modèle), `test_imports.py` | `uv run pytest` |
 
 Sorties locales dans `outputs/` (ignoré par Git).
 
@@ -113,24 +114,27 @@ Benchmark fait (`benchmark-stockage/`) : même taille et lecture complète que `
 - Métadonnées (chaînes) dans chaque fichier : id, modèle, couches, quantification, dtype, prompt, champs libres de l'exemple (ex. `subject`), versions de torch et transformers. `index.jsonl` liste les exemples du dossier.
 - Taille : ~2,5 Mo par exemple (15 couches × 20 tokens en bf16), ~0,5 Go pour 4 thèmes × 50 exemples.
 - Lecture : `load_activations(path, layers=...)`, qui ne lit que les couches demandées (`safe_open`).
+- Activations du jeu de données (`scripts/save_dataset_activations.py`) : ce format, avec en plus dans les métadonnées (`extra`) tous les champs de l'exemple et `model_correct`. Prompts en texte brut, donc `positions` couvre tout le prompt (19 tokens au plus).
 - Pas encore décidé : où et sous quelle forme ranger v_sparse et Δv.
 - Les activations, données et poids ne vont jamais dans Git (`data/` est local).
 
-### Jeu de données (proposition du 10/11, à finaliser par Raph et Momo)
-Tout en anglais (oracle et jeux de référence en anglais). 50 à 100 exemples par thème, avec la bonne réponse connue pour noter automatiquement.
+### Jeu de données (`src/procom/dataset/`, Max, PR #9 du 06/12)
+Remplace la proposition du 10/11 (6 thèmes T1-T6). **Les témoins T5 (sentiment) et T6 (consigne de rôle) sont abandonnés** : c'était une suggestion, pas une décision. Tout en anglais, généré par code (graine 2026), sans téléchargement : `build_all` redonne les mêmes fichiers octet pour octet.
 
-| Thème | Exemple | Source | Rôle |
+**Paires contrastives** : chaque exemple a un jumeau (`pair_id`) de même `sub_type`, qui change la réponse attendue en gardant la forme du prompt. La réponse attendue n'est jamais écrite dans le prompt (sauf pour IOI, par construction), pour que l'oracle ne puisse pas répondre en relisant le texte.
+
+| Thème | Exemples (paires) | Contenu | Exemple de prompt → cible |
 |---|---|---|---|
-| T1 Faits | « The Eiffel Tower is located in the city of » | CounterFact (fait vrai + version fausse) | cœur |
-| T2 Contexte | « When Mary and John went to the store, John gave a drink to » | gabarits IOI générés | cœur |
-| T3 Calcul | « 23 + 48 = », petits problèmes | script + GSM8K | cœur |
-| T4 Texte prévisible / code | « Monday, Tuesday, », `for i in range(10):` | écrit à la main | cœur |
-| T5 Sentiment | critique de film | SST-2 | témoin (tâche d'entraînement de l'oracle) |
-| T6 Consigne de rôle | « You are a pirate... » | script | témoin |
+| `facts` | 120 (60) | liste écrite à la main (pas CounterFact), pratique de ROME : capitale (24), monument → ville (22), langue officielle (20), monnaie (22, préfixe d'un exemple), **deux sauts** (32 : l'entité intermédiaire n'est jamais écrite, ex. « Poland uses the zloty. The country whose capital is Tokyo uses the » → « yen », pays implicite Japan) | « The capital of Japan is » → « Tokyo » |
+| `context` | 100 (50) | IOI, 11 gabarits adaptés de Wang et al. 2022 ; la paire garde les deux noms et échange le sujet répété (ABB / ABA) | « When Kevin and Kate went to the garden, Kate handed the basketball to » → « Kevin » |
+| `arithmetic` | 100 (50) | additions et soustractions à deux chiffres (pas de GSM8K) ; dans une paire, un résultat au-dessus de 50 et l'autre en dessous, de parités différentes | « 33 + 48 = » → « 81 » |
+| `predictable` | 100 (50) | 30 expressions toutes faites et 20 bouts de code ; chaque prompt prévisible (`predictability = high`) a une variante ouverte du même cadre (`low`, cible nulle) | « Actions speak louder than » → « words » / « Neighbors speak louder than » → aucune |
 
-Les témoins vérifient que l'oracle répond juste en dense, et signalent s'il est perturbé par les activations coupées. Pour RQ1, ajouter des cas **métacognitifs et multi-sauts** (proches des évals AObench `missing_info`, `backtracking`, `sycophancy`).
-
-Questions à l'oracle pour chaque prompt : Q1 description libre (« Can you describe what is happening in this text? »), Q2 prédiction des 5 tokens suivants (automatique), Q3 oui/non propre au thème, Q4 question ouverte propre au thème (mot attendu), Q5 question piège dont la réponse est toujours « non » (mesure l'invention). Q3 et Q5 sur le dernier token, les autres sur plusieurs tokens. Pour les réponses à choix connus, **scorer chaque réponse candidate** (écart de logits Yes − No, AUROC) plutôt que demander une confiance à l'oracle (Torrielli et al., [arXiv:2605.26045](https://arxiv.org/abs/2605.26045)).
+- **Questions à l'oracle** : seulement des **questions fermées** à réponse connue (`oracle_questions`), oui/non (au moins une par exemple, 50 % de « yes » par thème) ou choix parmi des candidats (4 candidats, sauf IOI : les 2 noms). Ex. « Is the model thinking about Tokyo? », « Which city is the model thinking about? », « Is the result the model is about to write greater than 50? ». Pour les deux sauts, deux questions de plus sur l'entité intermédiaire. Les Q1 (description libre) et Q2 (5 tokens suivants) de la proposition du 10/11 ne sont pas dans le jeu (pas décidé). Pour noter : **scorer chaque réponse candidate** (écart de logits Yes − No, AUROC) plutôt que demander une confiance à l'oracle (Torrielli et al., [arXiv:2605.26045](https://arxiv.org/abs/2605.26045)).
+- **Format** : un JSON par ligne, champs `id` (`facts-0001`), `theme`, `sub_type`, `pair_id`, `prompt`, `target` (avec l'espace de tête quand le tokenizer en met une), `target_first_token`, `target_single_token`, `target_in_prompt`, `read_position` (`last_20`), `oracle_questions`, `source`, `meta` (sujet, relation, propriété Wikidata, nombre de sauts, `model_correct`...). Les champs de token viennent de `token_cache.json` (`python -m procom.dataset.tokens`, télécharge le tokenizer seul) ; sans ce cache ils valent `null`.
+- **Prompts en texte brut, sans gabarit de chat** (complétion de phrase). Ce n'est pas la convention du reste du projet (AObench passe par le gabarit), et ce n'est pas une décision d'équipe : à discuter, voir §4.
+- Tous les prompts font de 1 à 19 tokens Qwen3 (moyenne : `facts` 11, `context` 16, `arithmetic` 8, `predictable` 5) : l'oracle lit donc tout le prompt.
+- Pour l'analyse, ne garder que les exemples où le modèle dense donne la bonne réponse (pratique de ROME, `meta.model_correct`) ; règle pas encore appliquée ni décidée pour les paires dont un seul membre est juste. Résultats de la vérification au §3.
 
 ---
 
@@ -145,7 +149,7 @@ Questions à l'oracle pour chaque prompt : Q1 description libre (« Can you desc
 ### Code existant (`src/procom/`)
 - `oracle/aobench.py` (~900 lignes, testé dans `tests/test_aobench.py`) : installation d'AObench, juge local (`LocalJudge`, `use_local_judge`), décalage de la fenêtre de couches lue (`shifted_window`), `ask_oracle`, `ask_oracle_about_activations`, `run_sweep` / `judge_sweep` avec sauvegarde et reprise, `collect_results`, `aggregate_scores`, `plot_sweep`. Un défaut d'AObench sur la lecture des activations a été corrigé (`target_activations="base"` : activations lues avec le LoRA désactivé ; `prompt_layers="actual"`).
 - `scripts/aobench_layer_sweep.py` + `scripts/slurm/aobench_layer_sweep.sbatch` : modèle à suivre pour les prochains scripts (argparse, `--limit`, sauvegarde par unité de travail, reprise).
-- `dataset/` : **vide** (Raph et Momo).
+- `dataset/` (Max) : jeu à 4 thèmes, voir §2 et « Jeu de données et activations denses » plus bas.
 - `sparsity/` : TEAL, voir « Implémentation de TEAL » plus bas.
 - `activations/` (Max et Léo) : enregistrement des activations, voir « Enregistrement des activations » plus bas.
 
@@ -248,6 +252,24 @@ Mise en œuvre :
 - Sorties : `results.csv` (colonnes de l'exp. 1 + `target`), `sparsity.csv`, `sweep.png` (score agrégé contre la cible, une courbe par fenêtre, puis un panneau par éval), tableau des écarts au dense.
 - Tests sans modèle (faux AObench) ; analyse par bootstrap par problème, apparié entre réglages (`results/aobench_sparsity_sweep/scripts/`, adaptés de l'exp. 1).
 
+### Jeu de données et activations denses (Max, PR #9 fusionnée le 06/12 ; run sur le cluster)
+- Jeu : voir §2. `validate` passe (420 exemples, 50 % de « yes » par thème, aucune cible lisible dans le prompt hors IOI) ; `tests/test_dataset.py` vérifie qu'il est reproductible.
+- `scripts/save_dataset_activations.py` : pour chaque exemple, (1) activations denses par `extract_activations` (mêmes réglages que `save_activations` : couches 16-30, 20 derniers tokens, LoRA désactivé, lot de 1), (2) génération gloutonne (au moins 8 tokens) et vérification : `model_correct` = le texte généré commence par la cible, à une frontière de mot (sensible à la casse) ; aussi probabilité et rang du premier token cible, entropie du token suivant. Sur le premier exemple, vérifie que `layer_L` = `hidden_states[L + 1]`. Écriture atomique par exemple, reprise après préemption. Le sbatch demande **1 RTX 3090** (24 Go, assez pour Qwen3-8B en bf16), 4 h.
+- **Run fait : les activations denses de tout le jeu sont enregistrées sur le cluster** (hors Git, n'apparaît pas dans l'historique). Dossier par défaut : `outputs/dataset_activations/` dans le dépôt du cluster. À confirmer : chemin exact, date, GPU, bf16 (`read_metadata` sur un fichier donne modèle, quantification, couches).
+- **Version du jeu à vérifier avant usage** : le `summary.json` du run compte **428 exemples** (`facts` 128 dont 40 à deux sauts), alors que `main` en construit 420 (`facts` 120 dont 32), et aucun commit de la PR #9 ne donne 128 (100 avant `29d4bf4`, 120 ensuite). Les comptes à un saut sont les mêmes. Les activations viennent donc d'une version du jeu qui n'est pas dans Git (sans doute 4 paires à deux sauts de plus) ; les ids `facts-0001` à `facts-0088` correspondent sans doute, les deux sauts non. À faire : comparer le `all.jsonl` utilisé sur le cluster (ou `all_validated.jsonl`) à la sortie de `build_all`, puis versionner cette version ou relancer le run.
+- **Exactitude du modèle dense** (Qwen3-8B, cible entière, décodage glouton ; `summary.json` du run) : **318 / 378 exemples à cible = 84 %**. Même chiffre au premier token et sans la casse, dans chaque groupe.
+
+| Thème | Juste | p moyenne du 1er token cible | Détail |
+|---|---|---|---|
+| `arithmetic` | 100 / 100 | 0,87 | additions et soustractions 50 / 50 |
+| `context` (IOI) | 78 / 100 | 0,60 | de 30 % (gabarit 00, « When {A} and {B} went to the {place}, {S} handed the {obj} to ») à 100 % selon le gabarit |
+| `facts` | 95 / 128 | 0,53 | capitale 24 / 24, monument 22 / 22, langue 20 / 20, **monnaie 12 / 22**, **deux sauts 17 / 40** |
+| `predictable` (`high`) | 45 / 50 | 0,88 | expressions 28 / 30, code 17 / 20 |
+
+  - `predictable` : entropie moyenne du token suivant 0,54 nat pour `high` contre 3,52 nats pour `low` : l'étiquette tient en moyenne (pas vérifié exemple par exemple).
+  - Les 60 exemples faux sont listés dans `summary.json` (`invalid_ids`) ; le texte généré est dans `validation.jsonl`. Pour les monnaies et les deux sauts, la cause des échecs n'a pas été regardée.
+  - Si l'on ne garde que les exemples justes (§2), il reste peu de deux sauts (17) et de nombreuses paires perdent un membre.
+
 ### Article (Overleaf, mis à jour le 04/12/2026)
 Rédigé en anglais, gabarit NeurIPS 2026 en mode `[preprint]`, sur Overleaf (pas dans le dépôt). Style : phrases courtes et factuelles, « we », hypothèses présentées comme à tester, limites dites franchement ; notes de travail en `\todo{...}` rouges. Les figures viennent des dossiers `results/*/figures/` (à téléverser dans `figures/` sur Overleaf).
 
@@ -258,7 +280,7 @@ Plan et état :
 4. Expérience 1 (fenêtres de couches) : complète.
 5. Sparsité : §5.1 méthode (hooks, oracle dense, 4 cibles gardées, 3 premiers tokens denses) ; §5.2 les deux tests rapides (transfert des seuils, premiers tokens), un paragraphe chacun, détails en annexe.
 6. **Expérience 2** (oracle sur cible coupée) : volontairement plus courte que l'exp. 1, renvoie à son protocole ; pas de section « hypothèses » (aucune attente avant le run) ; tableau `tab:exp2-delta`, figure `exp2_change_vs_dense.png`, conséquences pour la suite.
-7. Jeu de données : seul §7.2 (format de stockage des activations denses) est rempli ; le reste attend le module `dataset/`.
+7. Jeu de données : seul §7.2 (format de stockage des activations denses) est rempli. Le jeu (§2) et ses activations denses (§3) existent désormais : le reste de la section peut être écrit, une fois réglées la version du jeu et la question du gabarit de chat (§4).
 8. à 11. Analyse, vérification (KL, patching), discussion, conclusion : `\todo`.
 - Annexes : reproductibilité (exp. 1, exp. 2, notebooks de test), résultats détaillés de l'exp. 1 et de l'exp. 2 (par éval, sparsité mesurée), détails des deux tests rapides.
 
@@ -277,28 +299,36 @@ Points à vérifier dans l'article :
 - Ces anciens fichiers décrivent une **autre piste** (plancher et plafond de l'erreur d'un LLM sparse, sur GPT-2) qui **n'a pas été retenue**. Seule idée réutilisée : le score |a_j| · ‖w_j‖, qui est celui de WINA.
 - L'oracle n'a jamais vu d'activations coupées : s'il se trompe, est-ce l'information qui manque ou lui qui est hors distribution ? Parades : témoins T5/T6, contrôles aléatoires et bruit, **AObench rejoué sur activations coupées**.
 - Risque principal du planning : la mise en œuvre de la sparsité. Priorité au hook commun et à TEAL.
+- **Jeu de données en texte brut et règle des premiers tokens (à discuter en équipe, correction possible).** `n_dense_tokens = 3` a été choisi pour ne protéger que le gabarit `<|im_start|>user\n` (§2, TEAL). Les prompts du jeu n'ont pas de gabarit : les 3 premiers tokens laissés intacts sont du contenu (« The capital of »). Comme l'oracle lit tout le prompt, une part des tokens lus reste identique au dense : 27 % pour `facts`, 19 % pour `context`, 38 % pour `arithmetic`, 54 % pour `predictable`, dont 19 prompts de 3 tokens ou moins qui ne seraient pas coupés du tout (« Practice makes », « import numpy as », « config »). Cela atténue l'effet mesuré de la sparsité, différemment selon le thème. Pistes : passer les prompts par le gabarit de chat (il faudrait refaire les activations denses), ou prendre `n_dense_tokens` = 1 ou 0 pour ce jeu (seul le premier token est vraiment à part, §3). Autre point : les expériences 1 et 2 ont été faites sur des prompts au format chat ; la lecture par l'oracle de prompts en texte brut n'a pas été vérifiée.
+- Petits défauts du code du jeu, non corrigés (pas de modification du code sur `main`) : `save_dataset_activations.py` lit `data/all.jsonl` par défaut alors que `build_all` écrit `data/concepts/all.jsonl` (passer `--input`) ; `docs/dataset_card.md` est cité (champ `source`, docstrings) mais n'existe pas ; `filter_with_model.py` fait en partie double emploi avec la vérification du script.
 
 ---
 
 ## 5. Prochaines étapes
 
 Priorités immédiates (nov. – déc., S9 à S14) :
-1. **Format des fichiers d'activations : figé** (un fichier par exemple, §2). Reste à produire des données factices pour que chacun avance.
+1. **Format des fichiers d'activations : figé** (un fichier par exemple, §2). Plus besoin de données factices : les activations denses du vrai jeu existent (§3).
 2. **Module `activations/`** : extraction et enregistrement de v_dense faits (§3). Reste v_sparse et Δv : lancer `save_activations` à l'intérieur du bloc `sparsify(...)` devrait lire le flux résiduel déjà coupé (à vérifier), puis décider où les ranger.
 3. **Module `sparsity/`** : TEAL fait (§3), à vérifier sur Colab. Restent les masques enregistrables et les contrôles (aléatoire, bruit).
    - **Premiers tokens : fait** (valeur 3, §2 et §3). Un prompt plus court que 23 tokens (« Monday, Tuesday, » = 16) laisse l'oracle lire des tokens de gabarit intacts.
 4. **Métriques de sortie** : perplexité, KL dense / sparse, exactitude, sparsité réalisée.
-5. **Module `dataset/`** : générer les 4 thèmes + 2 témoins (+ cas métacognitifs / multi-sauts) et les questions Q1-Q5.
+5. **Module `dataset/` : fait** (4 thèmes, 420 exemples, questions fermées, deux sauts dans `facts` ; §2), activations denses enregistrées sur le cluster (§3). Restent :
+   - retrouver la version du jeu utilisée sur le cluster (428 exemples contre 420 dans `main`) et la versionner, ou relancer le run ;
+   - décider en équipe texte brut / gabarit de chat et `n_dense_tokens` pour ce jeu (§4), **avant** les passes sparses ;
+   - règle de filtrage (`model_correct`) et sort des paires dont un seul membre est juste ;
+   - pas de question libre (Q1) ni de prédiction des tokens suivants (Q2) dans le jeu : à décider.
 6. **AObench sur activations coupées** (expérience 2) : **fait** (§3). L'oracle reste utilisable ; à 50-60 %, tenir compte d'une perte de 2 à 5 points d'agrégat. Pour séparer information effacée / oracle hors distribution / étiquettes du dense, il faudra les contrôles (masque aléatoire, bruit de même norme) et nos propres données.
 7. Liens des sorties brutes : exp. 2 fait (README), exp. 1 cité dans l'article mais encore en TODO dans `results/aobench_layer_sweep/README.md`.
 8. Article : traiter les « points à vérifier » du §3 « Article ».
 
-Ensuite : passes dense / sparse sur tout le jeu (janvier, revue 2 en S16), puis analyses RQ1, RQ2, RQ3, démonstrateur et article (février – mars, revue 3 en S25).
+Ensuite : passes sparses sur tout le jeu (la passe dense est faite ; janvier, revue 2 en S16), puis analyses RQ1, RQ2, RQ3, démonstrateur et article (février – mars, revue 3 en S25).
 
 ---
 
 ## 6. Journal (une ligne par push, la plus récente en haut)
 
+- 11/12/2026 · `main` · `CONTEXTE.md` mis à jour avec le travail de Max (jeu de données au §2, run du cluster et exactitude du modèle dense au §3, texte brut et `n_dense_tokens` au §4, étapes au §5) ; commentaires corrigés dans `dataset/schema.py` et `build_facts.py` (aucun changement de code).
+- 06/12/2026 · `llm_checking_and_activations` (PR #9, Max) · module `src/procom/dataset/` (4 thèmes, 420 exemples, questions fermées, deux sauts), `scripts/save_dataset_activations.py` + sbatch (activations denses + vérification des réponses), tests ; `CONTEXTE.md` non mis à jour. Run complet ensuite sur le cluster (hors Git).
 - 04/12/2026 · `feature/AObench_sparse` · article mis à jour sur Overleaf : §2.1 TEAL et RoShift, notation ρ en MAC, §5 méthode de sparsité et tests rapides, nouvelle section expérience 2, format de stockage, annexes ; bibliographie (RoShift, attention sinks, Alpaca, BoolQ, CommonsenseQA ; TEAL à ICLR 2025). `CONTEXTE.md` : section « Article », décisions du 04/12 (4 niveaux gardés, RQ de la présentation S9 abandonnées), seuils de même cible à chaque couche.
 
 - 03/12/2026 · `feature/AObench_sparse` · résultats de l'expérience 2 (`results/aobench_sparsity_sweep/` : README, stats par bootstrap apparié, figures, scripts ; sorties brutes dans `raw/`, ignoré) ; message du juge compté par appel ; `--open-mode=append` dans les sbatch.

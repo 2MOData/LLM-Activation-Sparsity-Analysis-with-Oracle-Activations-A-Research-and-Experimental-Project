@@ -149,7 +149,7 @@ def _questions(own: str, other: str, answer_type: str, rng: random.Random) -> li
 
 
 def build() -> list[Example]:
-    """Return the 100 `facts` examples (50 pairs), deterministic."""
+    """Return the 120 `facts` examples (60 pairs: 44 one-hop, 16 two-hop), deterministic."""
     rng = random.Random(SEED + 1)
     specs: list[tuple[str, str, list[dict]]] = []  # (sub_type, answer_type, [2 items])
 

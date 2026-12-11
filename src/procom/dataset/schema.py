@@ -11,7 +11,8 @@ THEMES = ("facts", "context", "arithmetic", "predictable")
 SEED = 2026
 N_PAIRS = 50
 N_EXAMPLES = 2 * N_PAIRS
-# `facts` carries 10 extra two-hop pairs (60 pairs = 120 examples) for multi-hop analysis (RQ1).
+# `facts` carries 10 extra pairs (60 pairs = 120 examples, 16 of them two-hop) for multi-hop
+# analysis (RQ1).
 EXPECTED_PAIRS_BY_THEME = {
     "facts": 60,
     "context": N_PAIRS,

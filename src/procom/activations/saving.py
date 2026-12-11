@@ -9,7 +9,9 @@ be fed to it with `procom.oracle.aobench.ask_oracle_about_activations`:
   number written in the oracle's prompt ("Layer: 21"). In transformers' `output_hidden_states`, it
   is `hidden_states[L + 1]`, not `hidden_states[L]` (which is the input of layer L);
 - a conversation goes through the chat template with thinking disabled, and with the assistant
-  turn header added when the last message is the user's;
+  turn header added when the last message is the user's. With `continue_final_message=True`, the
+  last message (the assistant's) is left open, without its end-of-turn token, so that the model
+  continues it, as in AObench's `sycophancy` eval;
 - the last 20 tokens are kept by default, as AObench gives the oracle the last 20 tokens.
 
 One example = one `<id>.safetensors` file, holding:
@@ -49,12 +51,16 @@ DEFAULT_N_LAST_TOKENS = 20
 Prompt = str | Sequence[Mapping[str, str]]
 
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
+# Settings checked on resume that files written before they existed do not have, with the value
+# those files were in effect saved with
+_SETTING_DEFAULTS = {"continue_final_message": False}
 # Metadata values are strings in safetensors: these ones are stored as JSON
 _JSON_FIELDS = (
     "layers",
     "n_last_tokens",
     "add_generation_prompt",
     "generation_prompt_added",
+    "continue_final_message",
     "batch_size",
     "prompt",
     "extra",
@@ -162,14 +168,33 @@ def uses_generation_prompt(prompt: Prompt, add_generation_prompt: bool | None = 
     return add_generation_prompt
 
 
+def _check_continue_final_message(prompt: Prompt, add_generation_prompt: bool | None) -> None:
+    if isinstance(prompt, str):
+        raise ValueError("continue_final_message needs a conversation, not raw text")
+    if not prompt or prompt[-1]["role"] != "assistant":
+        raise ValueError("continue_final_message needs a conversation ending with the assistant")
+    if add_generation_prompt:
+        raise ValueError("continue_final_message and add_generation_prompt=True are incompatible")
+
+
 def tokenize_prompt(
-    tokenizer, prompt: Prompt, add_generation_prompt: bool | None = None
+    tokenizer,
+    prompt: Prompt,
+    add_generation_prompt: bool | None = None,
+    continue_final_message: bool = False,
 ) -> list[int]:
     """Token ids of a prompt, tokenized as AObench does.
 
     A conversation goes through the chat template with thinking disabled; `add_generation_prompt`
     is explained in `uses_generation_prompt`. Raw text is tokenized as it is.
+
+    continue_final_message: leaves the last message, which must be the assistant's, open (no
+        end-of-turn token after it), as transformers' option of the same name. The rendered text
+        must end with that message exactly: some transformers versions strip its trailing spaces
+        (e.g. "33 + 48 = "), which would silently change the prompt, so this raises instead.
     """
+    if continue_final_message:
+        _check_continue_final_message(prompt, add_generation_prompt)
     if isinstance(prompt, str):
         text = prompt
     else:
@@ -178,8 +203,14 @@ def tokenize_prompt(
             list(prompt),
             tokenize=False,
             add_generation_prompt=add_generation_prompt,
+            continue_final_message=continue_final_message,
             enable_thinking=False,
         )
+        if continue_final_message and not text.endswith(prompt[-1]["content"]):
+            raise ValueError(
+                "the chat template changed the end of the final message: "
+                f"{prompt[-1]['content']!r} is not at the end of {text!r}"
+            )
     return tokenizer(text, add_special_tokens=False).input_ids
 
 
@@ -191,16 +222,21 @@ def extract_activations(
     layers: Iterable[int],
     n_last_tokens: int | None = DEFAULT_N_LAST_TOKENS,
     add_generation_prompt: bool | None = None,
+    continue_final_message: bool = False,
 ) -> list[Activations]:
     """Activations of `layers` for a batch of prompts, in one forward pass, kept in memory.
 
     Forward hooks read the output of each selected layer, with every LoRA disabled. Only the
     last `n_last_tokens` tokens of each prompt are kept (None keeps all of them). The returned
-    tensors are on the CPU.
+    tensors are on the CPU. `add_generation_prompt` and `continue_final_message` are explained in
+    `tokenize_prompt`.
     """
     blocks = decoder_layers(model)
     layers = _check_layers(layers, len(blocks))
-    token_ids = [tokenize_prompt(tokenizer, p, add_generation_prompt) for p in prompts]
+    token_ids = [
+        tokenize_prompt(tokenizer, p, add_generation_prompt, continue_final_message)
+        for p in prompts
+    ]
 
     # Right padding: with a causal model, the real tokens never see the padding after them,
     # and their position ids stay 0, 1, 2... as without padding.
@@ -348,7 +384,9 @@ def _check_examples(examples: Sequence[Mapping]) -> None:
 def _settings_match(path: Path, settings: Mapping) -> None:
     """Raises if an existing file was saved with other settings than the current run."""
     meta = read_metadata(path)
-    different = {key: (meta.get(key), value) for key, value in settings.items()}
+    different = {
+        key: (meta.get(key, _SETTING_DEFAULTS.get(key)), value) for key, value in settings.items()
+    }
     different = {key: pair for key, pair in different.items() if pair[0] != pair[1]}
     if different:
         raise ValueError(
@@ -365,6 +403,7 @@ def save_activations(
     layers: Iterable[int] = PROJECT_LAYERS,
     n_last_tokens: int | None = DEFAULT_N_LAST_TOKENS,
     add_generation_prompt: bool | None = None,
+    continue_final_message: bool = False,
     batch_size: int = 1,
     overwrite: bool = False,
     allow_quantized: bool = False,
@@ -377,6 +416,8 @@ def save_activations(
         and must be JSON-serializable.
     n_last_tokens: number of tokens kept at the end of each prompt; None keeps all of them.
     add_generation_prompt: None follows AObench (see `uses_generation_prompt`).
+    continue_final_message: leaves each conversation's last message, the assistant's, open, so
+        that the model continues it (see `tokenize_prompt`).
     batch_size: prompts per forward pass. Batching is faster, but in bf16 the activations can
         differ in the last bits from those of a batch of 1, as GPU kernels depend on the shape.
     overwrite: by default, examples that already have a file are skipped, so an interrupted run
@@ -400,6 +441,9 @@ def save_activations(
     _check_examples(examples)
     layers = _check_layers(layers, len(decoder_layers(model)))
     last_positions(1, n_last_tokens)  # checks n_last_tokens
+    if continue_final_message:
+        for example in examples:
+            _check_continue_final_message(example["prompt"], add_generation_prompt)
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -410,6 +454,7 @@ def save_activations(
         "layers": layers,
         "n_last_tokens": n_last_tokens,
         "add_generation_prompt": add_generation_prompt,
+        "continue_final_message": continue_final_message,
         "quantization": quantization,
     }
     todo = []
@@ -429,6 +474,7 @@ def save_activations(
             layers,
             n_last_tokens=n_last_tokens,
             add_generation_prompt=add_generation_prompt,
+            continue_final_message=continue_final_message,
         )
         for example, activations in zip(batch, results, strict=True):
             extra = {k: v for k, v in example.items() if k not in ("id", "prompt")}

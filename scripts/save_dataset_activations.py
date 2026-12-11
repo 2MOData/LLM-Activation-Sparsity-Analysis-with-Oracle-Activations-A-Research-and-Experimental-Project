@@ -5,6 +5,11 @@ and extraction conventions of `procom.activations` (described in
 `notebooks/tutorial_saving_activations.ipynb`), and checks for each example whether the target LLM
 (Qwen3-8B, base weights with any LoRA disabled) produces the expected completion.
 
+Each prompt is given to the model in the dataset's chat format (`procom.dataset.chat_format`): the
+fixed user turn "Continue the text.", then the prompt as the beginning of the assistant's answer,
+left open so that the model continues it. The activations and the validation generation start
+from the same token ids.
+
 Each example is written atomically (`activations/<id>.safetensors` and `validations/<id>.json`) as
 soon as it finishes, so rerunning the same command after a crash or a Slurm preemption resumes
 where it stopped. At the end of the run, the script writes:
@@ -23,7 +28,7 @@ Examples:
     # 2. Quick pipeline test on 8 examples (2 per theme, stratified)
     uv run python scripts/save_dataset_activations.py --limit 8
 
-    # 3. Full run on data/all.jsonl (resumes automatically if interrupted)
+    # 3. Full run on data/concepts/all.jsonl (resumes automatically if interrupted)
     uv run python scripts/save_dataset_activations.py
 """
 
@@ -44,7 +49,7 @@ from typing import Any
 os.environ.setdefault("MPLBACKEND", "Agg")  # no display on the compute nodes
 
 DEFAULT_MODEL = "Qwen/Qwen3-8B"
-DEFAULT_INPUT = "data/all.jsonl"
+DEFAULT_INPUT = "data/concepts/all.jsonl"  # written by python -m procom.dataset.build_all
 DEFAULT_OUTPUT_DIR = "outputs/dataset_activations"
 DEFAULT_LAYERS = tuple(range(16, 31))  # matches procom.activations.PROJECT_LAYERS
 DEFAULT_N_LAST_TOKENS = 20  # matches procom.activations.DEFAULT_N_LAST_TOKENS
@@ -321,7 +326,7 @@ def validate_example(
         "target": target,
         "target_first_token": example.get("target_first_token"),
         "target_single_token": example.get("target_single_token"),
-        "n_prompt_tokens": len(prompt_token_ids),
+        "n_prompt_tokens": len(prompt_token_ids),  # the whole chat-formatted context
         "top1_token_id": top1_token_id,
         "top1_token": top1_token,
         "top1_prob": round(top1_prob, 6),
@@ -505,12 +510,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         decoder_layers,
         extract_activations,
         quantization_of,
-        tokenize_prompt,
-        uses_generation_prompt,
         write_activations,
         write_index,
     )
     from procom.activations.saving import _settings_match
+    from procom.dataset.chat_format import USER_INSTRUCTION, to_conversation
 
     assert torch.cuda.is_available(), "No GPU visible: did the job request one (--gres=gpu:1)?"
     gpu_name = torch.cuda.get_device_name(0)
@@ -538,6 +542,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     print(f"Themes: {dict(sorted(theme_counts.items()))}")
     print(f"Output: {output_dir}")
     print(f"Layers: {sorted(set(args.layers))} | n_last_tokens: {n_last_tokens}")
+    print(f"Format: user turn {USER_INSTRUCTION!r}, prompt in the open assistant turn")
 
     t0 = time.monotonic()
     print(f"Loading {args.model} (8-bit={args.load_in_8bit})...")
@@ -558,6 +563,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         "layers": layers,
         "n_last_tokens": n_last_tokens,
         "add_generation_prompt": None,
+        "continue_final_message": True,
+        "user_instruction": USER_INSTRUCTION,
         "quantization": quantization,
     }
 
@@ -579,25 +586,25 @@ def main(argv: Sequence[str] | None = None) -> None:
     t_run = time.monotonic()
     for example in tqdm(todo, desc="extract + validate"):
         ex_id = str(example["id"])
-        prompt = example["prompt"]
+        conversation = to_conversation(example["prompt"])
 
         # 1. Extract activations identically to procom.activations.save_activations (batch_size=1)
         activations = extract_activations(
             model,
             tokenizer,
-            [prompt],
+            [conversation],
             layers,
             n_last_tokens=n_last_tokens,
             add_generation_prompt=None,
+            continue_final_message=True,
         )[0]
 
-        # 2. Validate the target LLM's response with greedy decoding
-        prompt_ids = tokenize_prompt(tokenizer, prompt, add_generation_prompt=None)
+        # 2. Validate the target LLM's response with greedy decoding, from the same token ids
         val_record = validate_example(
             model,
             tokenizer,
             example,
-            prompt_ids,
+            activations.input_ids.tolist(),
             max_new_tokens=args.max_new_tokens,
         )
 
@@ -609,9 +616,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             **settings,
             "activation_site": "output of model.model.layers[L], LoRA disabled",
             "dtype": str(next(iter(activations.acts.values())).dtype).removeprefix("torch."),
-            "generation_prompt_added": uses_generation_prompt(prompt, None),
+            "generation_prompt_added": False,  # the assistant turn is left open instead
             "batch_size": 1,
-            "prompt": prompt,
+            "prompt": conversation,
             "extra": extra,
             "torch_version": torch.__version__,
             "transformers_version": transformers.__version__,
@@ -661,6 +668,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     write_jsonl_atomic(output_dir / "validation.jsonl", validation_records)
     write_jsonl_atomic(output_dir / "all_validated.jsonl", validated_dataset)
     summary = summarize_validations(validation_records)
+    summary = {
+        "format": {
+            "user_instruction": USER_INSTRUCTION,
+            "prompt_in_open_assistant_turn": True,
+            "enable_thinking": False,
+        },
+        **summary,
+    }
     write_json_atomic(output_dir / "summary.json", summary)
 
     _print_summary(summary)

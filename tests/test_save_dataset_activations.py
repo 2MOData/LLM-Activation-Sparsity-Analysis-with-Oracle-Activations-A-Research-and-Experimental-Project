@@ -147,7 +147,7 @@ def test_atomic_writes_and_load_dataset(tmp_path):
 
 def test_parse_args_defaults():
     args = mod.parse_args([])
-    assert args.input == "data/all.jsonl"
+    assert args.input == "data/concepts/all.jsonl"
     assert args.model == "Qwen/Qwen3-8B"
     assert args.layers == list(range(16, 31))
     assert args.n_last_tokens == 20

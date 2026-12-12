@@ -1,5 +1,6 @@
 #!/bin/bash
-# Extract Qwen3-8B activations on data/all.jsonl and validate the model's answers.
+# Extract Qwen3-8B activations on data/concepts/all.jsonl (chat format of
+# procom.dataset.chat_format) and validate the model's answers.
 # Submit from the repo root, after `mkdir -p logs` (Slurm does not create the log folder, and the
 # job fails silently without it). Any argument after the file name goes to
 # scripts/save_dataset_activations.py:
@@ -10,7 +11,7 @@
 #   # 2. Quick pipeline test on 8 examples (2 per theme):
 #   sbatch --time=01:00:00 scripts/slurm/save_dataset_activations.sbatch --limit 8
 #
-#   # 3. Full run on data/all.jsonl:
+#   # 3. Full run on data/concepts/all.jsonl:
 #   sbatch scripts/slurm/save_dataset_activations.sbatch
 #
 # Each example is saved atomically as soon as it finishes: if the job is preempted or fails,

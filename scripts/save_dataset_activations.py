@@ -1,6 +1,6 @@
-"""Extract Qwen3-8B activations on a JSONL dataset and validate the model's answers.
+"""Extract Qwen3-8B activations on a JSONL dataset and validate its answers, dense and sparse.
 
-Saves one `.safetensors` file per example in `<output_dir>/activations/` using the exact format
+Saves one `.safetensors` file per example in `<level>/activations/` using the exact format
 and extraction conventions of `procom.activations` (described in
 `notebooks/tutorial_saving_activations.ipynb`), and checks for each example whether the target LLM
 (Qwen3-8B, base weights with any LoRA disabled) produces the expected completion.
@@ -10,31 +10,50 @@ fixed user turn "Continue the text.", then the prompt as the beginning of the as
 left open so that the model continues it. The activations and the validation generation start
 from the same token ids.
 
-Each example is written atomically (`activations/<id>.safetensors` and `validations/<id>.json`) as
-soon as it finishes, so rerunning the same command after a crash or a Slurm preemption resumes
-where it stopped. At the end of the run, the script writes:
+Sparsity levels (`--targets`): 0 is the dense model; 25, 40, 50 and 60 are TEAL with RoShift's
+thresholds (`procom.sparsity`), with the first `--n-dense-tokens` tokens left intact. For a sparse
+level, the extraction and the validation generation run inside `sparsify`: everything else is the
+same code as for the dense model, so the sparsity is the only difference. Each level gets its own
+folder, `<output_dir>/dense/` or `<output_dir>/target_<T>/`. A sparse level also saves:
 
-- `<output_dir>/activations/index.jsonl`: standard `procom.activations` index;
-- `<output_dir>/validation.jsonl`: one validation record per example (in dataset order);
-- `<output_dir>/all_validated.jsonl`: copy of the selected dataset rows with `meta.model_correct`
-  and `meta.validation` populated;
-- `<output_dir>/summary.json`: aggregate accuracy, probability, and entropy stats by theme and
-  sub-type.
+- `sparsity/<id>.safetensors`: the sparsity of the extraction pass, `per_projection_token`
+  (36 layers, 7 projections, n_tokens): fraction of the input entries cut, NaN for the tokens left
+  intact. The validation record holds its averages (overall, per layer);
+- in the validation record, the KL(dense || sparse) of the next-token distributions at every
+  position of the prompt followed by the dense model's greedy continuation (read from
+  `<output_dir>/dense/validations/`, so the dense level must be run first), both passes
+  teacher-forced in this run.
+
+Each example is written atomically (`activations/<id>.safetensors`, `sparsity/<id>.safetensors`
+and, last, `validations/<id>.json`) as soon as it finishes, so rerunning the same command after a
+crash or a Slurm preemption resumes where it stopped. At the end of each level, the script writes,
+in the level's folder:
+
+- `activations/index.jsonl`: standard `procom.activations` index;
+- `validation.jsonl`: one validation record per example (in dataset order);
+- `all_validated.jsonl`: copy of the selected dataset rows with `meta.model_correct`
+  and `meta.validation` populated (`model_correct` is that of the model at this level);
+- `summary.json`: aggregate accuracy, probability, and entropy stats by theme and sub-type, and for
+  a sparse level the measured sparsity and the KL to the dense model.
 
 Examples:
     # 1. On the login node (with internet): download Qwen3-8B to HF_HOME before submitting
     uv run python scripts/save_dataset_activations.py --prepare
 
-    # 2. Quick pipeline test on 8 examples (2 per theme, stratified)
+    # 2. Quick pipeline test on 8 examples (2 per theme, stratified), every level
     uv run python scripts/save_dataset_activations.py --limit 8
 
-    # 3. Full run on data/concepts/all.jsonl (resumes automatically if interrupted)
+    # 3. Full run on data/concepts/all.jsonl, dense then the 4 levels (resumes if interrupted)
     uv run python scripts/save_dataset_activations.py
+
+    # 4. Dense model only
+    uv run python scripts/save_dataset_activations.py --targets 0
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import json
 import logging
@@ -42,7 +61,7 @@ import math
 import os
 import time
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -50,10 +69,17 @@ os.environ.setdefault("MPLBACKEND", "Agg")  # no display on the compute nodes
 
 DEFAULT_MODEL = "Qwen/Qwen3-8B"
 DEFAULT_INPUT = "data/concepts/all.jsonl"  # written by python -m procom.dataset.build_all
-DEFAULT_OUTPUT_DIR = "outputs/dataset_activations"
+DEFAULT_OUTPUT_DIR = "outputs/dataset_activations_sparse"
 DEFAULT_LAYERS = tuple(range(16, 31))  # matches procom.activations.PROJECT_LAYERS
 DEFAULT_N_LAST_TOKENS = 20  # matches procom.activations.DEFAULT_N_LAST_TOKENS
 DEFAULT_MAX_NEW_TOKENS = 8
+
+DENSE = 0  # sparsity target of the dense model
+DEFAULT_TARGETS = (DENSE, 25, 40, 50, 60)  # TEAL targets of RoShift, in % of the MACs
+DEFAULT_N_DENSE_TOKENS = 3  # matches procom.sparsity.teal.N_DENSE_TOKENS
+# Larger than any prompt: the TEAL hooks run but leave every token intact (check of the hooks)
+CHECK_N_DENSE_TOKENS = 10**6
+SPARSITY_METHOD = "TEAL, thresholds of RoShift for Qwen3-8B-Base (RoShift_thresholds/)"
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -66,7 +92,24 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--output-dir",
         default=None,
-        help=f"results folder (default: {DEFAULT_OUTPUT_DIR}, with _quick<N> when --limit is set)",
+        help=f"results folder, one subfolder per level (default: {DEFAULT_OUTPUT_DIR}, with "
+        "_quick<N> when --limit is set)",
+    )
+    parser.add_argument(
+        "--targets",
+        type=int,
+        nargs="+",
+        default=list(DEFAULT_TARGETS),
+        help="sparsity levels: TEAL targets in %% (25 40 50 60), 0 for the dense model; the dense "
+        "model always runs first, the sparse levels need its continuations "
+        f"(default: {' '.join(map(str, DEFAULT_TARGETS))})",
+    )
+    parser.add_argument(
+        "--n-dense-tokens",
+        type=int,
+        default=DEFAULT_N_DENSE_TOKENS,
+        help="first tokens of each prompt left intact by TEAL "
+        f"(default: {DEFAULT_N_DENSE_TOKENS}, i.e. <|im_start|>user\\n)",
     )
     parser.add_argument(
         "--model",
@@ -382,6 +425,228 @@ def verify_saved_hidden_states(model, saved_path: Path) -> None:
             )
 
 
+# ---------------------------------------------------------------------------
+# Sparsity levels
+# ---------------------------------------------------------------------------
+
+
+def order_targets(targets: Sequence[int]) -> list[int]:
+    """The levels to run, without repeats, the dense model first (the sparse ones need it)."""
+    from procom.sparsity import TARGETS
+
+    unknown = sorted(set(targets) - {DENSE, *TARGETS})
+    if unknown:
+        raise ValueError(f"unknown target(s) {unknown}: choose among {DENSE} (dense) and {TARGETS}")
+    unique = list(dict.fromkeys(targets))
+    return sorted(unique, key=lambda target: target != DENSE)  # stable: keeps the given order
+
+
+def setting_name(target: int) -> str:
+    """Folder of a level: `dense` or `target_<T>`, as in the AObench sparsity sweep."""
+    return "dense" if target == DENSE else f"target_{target}"
+
+
+def level_settings(base: Mapping[str, Any], target: int, n_dense_tokens: int) -> dict[str, Any]:
+    """The settings of one level, checked on resume: `base` plus the sparsity (None if dense)."""
+    sparse = target != DENSE
+    return {
+        **base,
+        "sparsity_target": target if sparse else None,
+        "n_dense_tokens": n_dense_tokens if sparse else None,
+    }
+
+
+@contextlib.contextmanager
+def sparse_model(model, target: int, n_dense_tokens: int, per_token: bool = False) -> Iterator:
+    """Inside this block, the model is at the sparsity level `target`.
+
+    For a sparse level, `procom.sparsity.sparsify` (TEAL), which yields its `SparsityRecord`. For
+    the dense model, nothing changes and the block yields None. The same code thus runs at every
+    level.
+    """
+    if target == DENSE:
+        yield None
+        return
+    from procom.sparsity import sparsify
+
+    with sparsify(model, target, n_dense_tokens=n_dense_tokens, per_token=per_token) as record:
+        yield record
+
+
+def kl_per_position(dense_logits, sparse_logits):
+    """(n_positions,) KL(dense || sparse) of the next-token distributions, in nats.
+
+    Logits (n_positions, vocab), compared in float32. Rounding errors below zero are clipped.
+    """
+    import torch
+
+    dense = torch.log_softmax(dense_logits.float(), dim=-1)
+    sparse = torch.log_softmax(sparse_logits.float(), dim=-1)
+    return (dense.exp() * (dense - sparse)).sum(dim=-1).clamp_min(0)
+
+
+def summarize_kl(kl: Sequence[float], n_prompt_tokens: int, n_continuation: int) -> dict[str, Any]:
+    """The KL record of one example, from the KL at each position of prompt + continuation.
+
+    Position i holds the distribution of token i + 1: the continuation's tokens are predicted at
+    positions n_prompt_tokens - 1 to n_prompt_tokens + n_continuation - 2. The last position
+    predicts the token after the continuation.
+    """
+    if len(kl) != n_prompt_tokens + n_continuation:
+        raise ValueError(f"{len(kl)} KL values for {n_prompt_tokens} + {n_continuation} tokens")
+    first = n_prompt_tokens - 1
+    continuation = list(kl[first : first + n_continuation])
+    return {
+        "kl_per_position": [float(v) for v in kl],
+        "kl_n_continuation_tokens": n_continuation,
+        "kl_first_token": float(kl[first]),
+        "kl_continuation_mean": (sum(continuation) / len(continuation) if continuation else None),
+    }
+
+
+def full_logits(model, token_ids: Sequence[int]):
+    """(n_tokens, vocab) logits of one text, LoRA disabled, in float32 on the model's device."""
+    import torch
+
+    from procom.activations import adapters_disabled
+
+    ids = torch.tensor([list(token_ids)], dtype=torch.long, device=model.device)
+    with torch.no_grad(), adapters_disabled(model):
+        out = model(input_ids=ids, attention_mask=torch.ones_like(ids), use_cache=False)
+    return out.logits[0].float()
+
+
+def kl_to_dense(
+    model,
+    target: int,
+    n_dense_tokens: int,
+    prompt_ids: Sequence[int],
+    continuation_ids: Sequence[int],
+) -> dict[str, Any]:
+    """KL(dense || sparse) on the prompt followed by the dense model's greedy continuation.
+
+    Both passes are teacher-forced on the same tokens, in this run: the dense one outside
+    `sparsify`, the sparse one inside.
+    """
+    token_ids = [*prompt_ids, *continuation_ids]
+    dense = full_logits(model, token_ids)
+    with sparse_model(model, target, n_dense_tokens):
+        sparse = full_logits(model, token_ids)
+    kl = kl_per_position(dense, sparse).cpu().tolist()
+    return summarize_kl(kl, len(prompt_ids), len(continuation_ids))
+
+
+def read_dense_reference(dense_dir: Path, ex_id: str) -> dict[str, Any]:
+    """The dense model's validation record of an example (its greedy continuation)."""
+    path = dense_dir / "validations" / f"{ex_id}.json"
+    if not path.exists():
+        raise FileNotFoundError(
+            f"{path} not found: the sparse levels need the dense model's continuations, "
+            f"run the dense level (--targets {DENSE}) into the same output folder first"
+        )
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_sparsity(path: Path, record, input_ids, metadata: Mapping[str, Any]) -> Path:
+    """Writes the sparsity of one extraction pass (per layer, projection and token), atomically."""
+    import torch
+    from safetensors.torch import save_file
+
+    from procom.sparsity import PROJECTIONS
+
+    tensors = {
+        "per_projection_token": record.per_projection_token().float().contiguous(),
+        "input_ids": torch.as_tensor(input_ids).to(torch.long).contiguous(),
+    }
+    meta = {
+        **{key: json.dumps(value) for key, value in metadata.items()},
+        "projections": json.dumps(list(PROJECTIONS)),
+        "macs": json.dumps([int(m) for m in record.macs.tolist()]),
+        "content": json.dumps(
+            "per_projection_token[layer, projection, token]: fraction of the input entries of the "
+            "projection set to zero, for each token of input_ids; NaN for the tokens left intact. "
+            "Extraction pass only (the prompt, all layers)."
+        ),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    save_file(tensors, tmp, metadata=meta)
+    os.replace(tmp, path)
+    return path
+
+
+def check_hooks(
+    model, tokenizer, conversation, layers, n_last_tokens, target, sparse_acts, sparse_record
+) -> None:
+    """Checks on one example that the sparsity is the only difference with the dense model.
+
+    With the TEAL hooks on but every token left intact, the activations must be bit-identical to
+    the dense ones; with the real level, they must differ and the hooks must have run.
+    """
+    import torch
+
+    from procom.activations import extract_activations
+
+    def extract():
+        return extract_activations(
+            model,
+            tokenizer,
+            [conversation],
+            layers,
+            n_last_tokens=n_last_tokens,
+            add_generation_prompt=None,
+            continue_final_message=True,
+        )[0]
+
+    dense = extract()
+    with sparse_model(model, target, CHECK_N_DENSE_TOKENS) as nothing_cut:
+        intact = extract()
+    if nothing_cut.n_passes != 1 or int(nothing_cut.cut.sum()) != 0:
+        raise AssertionError("hooks on, nothing cut: the hooks did not run, or cut something")
+    for layer in layers:
+        if not torch.equal(dense.acts[layer], intact.acts[layer]):
+            raise AssertionError(f"hooks on, nothing cut: layer {layer} differs from the dense")
+    if not torch.equal(dense.input_ids, sparse_acts.input_ids):
+        raise AssertionError("the sparse pass did not read the same tokens as the dense one")
+    if all(torch.equal(dense.acts[layer], sparse_acts.acts[layer]) for layer in layers):
+        raise AssertionError(f"target {target}: the activations are those of the dense model")
+    if sparse_record.n_passes != 1 or not sparse_record.overall() > 0:
+        raise AssertionError(f"target {target}: no sparsity recorded in the extraction pass")
+
+
+def summarize_sparsity(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Mean measured sparsity and KL to the dense model, overall, by theme and per layer."""
+
+    def mean(values):
+        values = [v for v in values if v is not None and not math.isnan(v)]
+        return round(sum(values) / len(values), 6) if values else None
+
+    def agg(group):
+        return {
+            "n": len(group),
+            "prompt_sparsity": mean([r["sparsity"]["prompt_overall"] for r in group]),
+            "generation_sparsity": mean([r["sparsity"]["generation_overall"] for r in group]),
+            "kl_first_token": mean([r["kl"]["kl_first_token"] for r in group]),
+            "kl_continuation_mean": mean([r["kl"]["kl_continuation_mean"] for r in group]),
+        }
+
+    by_theme: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for rec in records:
+        by_theme[str(rec.get("theme", "unknown"))].append(rec)
+    n_layers = len(records[0]["sparsity"]["prompt_per_layer"]) if records else 0
+    return {
+        "note": "sparsity: MAC sparsity on the tokens cut only (prompt: extraction pass; "
+        "generation: every pass of the validation generation); KL(dense || sparse) in nats, "
+        "teacher-forced on the prompt + the dense greedy continuation",
+        "overall": agg(records),
+        "by_theme": {theme: agg(group) for theme, group in sorted(by_theme.items())},
+        "prompt_sparsity_per_layer": [
+            mean([r["sparsity"]["prompt_per_layer"][layer] for r in records])
+            for layer in range(n_layers)
+        ],
+    }
+
+
 def summarize_validations(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Computes overall, per-theme, and per-sub_type validation summaries."""
 
@@ -496,85 +761,56 @@ def load_target_model(model_name: str, *, load_in_8bit: bool = False):
     return model, tokenizer
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    args = parse_args(argv)
-    if args.prepare:
-        prepare(args.model)
-        return
+def _rounded(values: Sequence[float]) -> list[float | None]:
+    """Rounded floats for JSON, None for NaN (JSON has no NaN)."""
+    return [None if math.isnan(v) else round(v, 6) for v in values]
 
+
+def run_level(
+    model,
+    tokenizer,
+    args: argparse.Namespace,
+    examples: Sequence[dict[str, Any]],
+    output_dir: Path,
+    target: int,
+    base_settings: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Extracts and validates every example at one sparsity level; returns the level's summary."""
     import torch
     import transformers
     from tqdm.auto import tqdm
 
-    from procom.activations import (
-        decoder_layers,
-        extract_activations,
-        quantization_of,
-        write_activations,
-        write_index,
-    )
+    from procom.activations import extract_activations, write_activations, write_index
     from procom.activations.saving import _settings_match
     from procom.dataset.chat_format import USER_INSTRUCTION, to_conversation
 
-    assert torch.cuda.is_available(), "No GPU visible: did the job request one (--gres=gpu:1)?"
-    gpu_name = torch.cuda.get_device_name(0)
-    gpu_mem_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
-    print(f"GPU: {gpu_name} ({gpu_mem_gb:.1f} GB)")
+    sparse = target != DENSE
+    n_dense_tokens = args.n_dense_tokens
+    name = setting_name(target)
+    level_dir = output_dir / name
+    dense_dir = output_dir / setting_name(DENSE)
+    acts_dir = level_dir / "activations"
+    vals_dir = level_dir / "validations"
+    sparsity_dir = level_dir / "sparsity"
+    for folder in (acts_dir, vals_dir, sparsity_dir) if sparse else (acts_dir, vals_dir):
+        folder.mkdir(parents=True, exist_ok=True)
 
-    output_dir = Path(args.output_dir or DEFAULT_OUTPUT_DIR)
-    if args.output_dir is None and args.limit is not None:
-        output_dir = Path(f"{DEFAULT_OUTPUT_DIR}_quick{args.limit}")
-    acts_dir = output_dir / "activations"
-    vals_dir = output_dir / "validations"
-    acts_dir.mkdir(parents=True, exist_ok=True)
-    vals_dir.mkdir(parents=True, exist_ok=True)
-
-    all_examples = load_dataset(args.input)
-    examples = select_examples(all_examples, themes=args.themes, limit=args.limit)
-    n_last_tokens = None if args.n_last_tokens == 0 else args.n_last_tokens
-    if n_last_tokens is not None and n_last_tokens < 1:
-        raise ValueError("--n-last-tokens must be >= 1, or 0 for all tokens")
-
-    theme_counts: dict[str, int] = defaultdict(int)
-    for ex in examples:
-        theme_counts[str(ex.get("theme", "unknown"))] += 1
-    print(f"Input:  {args.input} ({len(examples)}/{len(all_examples)} examples selected)")
-    print(f"Themes: {dict(sorted(theme_counts.items()))}")
-    print(f"Output: {output_dir}")
-    print(f"Layers: {sorted(set(args.layers))} | n_last_tokens: {n_last_tokens}")
-    print(f"Format: user turn {USER_INSTRUCTION!r}, prompt in the open assistant turn")
-
-    t0 = time.monotonic()
-    print(f"Loading {args.model} (8-bit={args.load_in_8bit})...")
-    model, tokenizer = load_target_model(args.model, load_in_8bit=args.load_in_8bit)
-    print(
-        f"Loaded {args.model} ({len(decoder_layers(model))} layers) in {time.monotonic() - t0:.1f}s"
-    )
-
-    quantization = quantization_of(model)
-    if quantization != "none" and not args.load_in_8bit:
-        raise ValueError(
-            f"Model is quantized ({quantization}). Experiment activations must come from bf16."
-        )
-
-    layers = sorted(set(args.layers))
-    settings = {
-        "model": model.config._name_or_path,
-        "layers": layers,
-        "n_last_tokens": n_last_tokens,
-        "add_generation_prompt": None,
-        "continue_final_message": True,
-        "user_instruction": USER_INSTRUCTION,
-        "quantization": quantization,
-    }
+    settings = level_settings(base_settings, target, n_dense_tokens)
+    layers = settings["layers"]
+    n_last_tokens = settings["n_last_tokens"]
+    print(f"\n=== Level {name} -> {level_dir} ===")
+    if sparse:
+        print(f"TEAL, target {target}%, first {n_dense_tokens} tokens of each prompt left intact")
 
     todo: list[dict[str, Any]] = []
     skipped = 0
     for example in examples:
         ex_id = str(example["id"])
         act_path = acts_dir / f"{ex_id}.safetensors"
-        val_path = vals_dir / f"{ex_id}.json"
-        if not args.overwrite and act_path.exists() and val_path.exists():
+        paths = [act_path, vals_dir / f"{ex_id}.json"]
+        if sparse:
+            paths.append(sparsity_dir / f"{ex_id}.safetensors")
+        if not args.overwrite and all(path.exists() for path in paths):
             _settings_match(act_path, settings)
             skipped += 1
         else:
@@ -584,36 +820,66 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     sanity_checked = args.no_sanity_check
     t_run = time.monotonic()
-    for example in tqdm(todo, desc="extract + validate"):
+    for example in tqdm(todo, desc=f"{name}: extract + validate"):
         ex_id = str(example["id"])
         conversation = to_conversation(example["prompt"])
 
-        # 1. Extract activations identically to procom.activations.save_activations (batch_size=1)
-        activations = extract_activations(
-            model,
-            tokenizer,
-            [conversation],
-            layers,
-            n_last_tokens=n_last_tokens,
-            add_generation_prompt=None,
-            continue_final_message=True,
-        )[0]
+        # 1. Extract activations identically to procom.activations.save_activations (batch_size=1),
+        #    with the model at this level (record: None for the dense model)
+        with sparse_model(model, target, n_dense_tokens, per_token=True) as record:
+            activations = extract_activations(
+                model,
+                tokenizer,
+                [conversation],
+                layers,
+                n_last_tokens=n_last_tokens,
+                add_generation_prompt=None,
+                continue_final_message=True,
+            )[0]
 
-        # 2. Validate the target LLM's response with greedy decoding, from the same token ids
-        val_record = validate_example(
-            model,
-            tokenizer,
-            example,
-            activations.input_ids.tolist(),
-            max_new_tokens=args.max_new_tokens,
-        )
+        # 2. Validate the target LLM's response with greedy decoding, from the same token ids,
+        #    with the model at this level
+        with sparse_model(model, target, n_dense_tokens) as generation_record:
+            val_record = validate_example(
+                model,
+                tokenizer,
+                example,
+                activations.input_ids.tolist(),
+                max_new_tokens=args.max_new_tokens,
+            )
+        val_record["sparsity_target"] = target if sparse else None
 
-        # 3. Write activations atomically with the exact procom-activations/1 metadata schema
+        # 3. Sparse level only: measured sparsity, and KL to the dense model on its continuation
+        if sparse:
+            prompt_ids = activations.input_ids.tolist()
+            dense_ref = read_dense_reference(dense_dir, ex_id)
+            if dense_ref["n_prompt_tokens"] != len(prompt_ids):
+                raise ValueError(
+                    f"{ex_id}: {len(prompt_ids)} prompt tokens, {dense_ref['n_prompt_tokens']} in "
+                    f"the dense reference {dense_dir}: not the same dataset or format"
+                )
+            val_record["n_dense_tokens"] = n_dense_tokens
+            val_record["sparsity"] = {
+                "prompt_overall": round(record.overall(), 6),
+                "prompt_per_layer": _rounded(record.per_layer().tolist()),
+                "generation_overall": round(generation_record.overall(), 6),
+            }
+            val_record["same_generation_as_dense"] = (
+                val_record["generated_token_ids"] == dense_ref["generated_token_ids"]
+            )
+            val_record["kl"] = kl_to_dense(
+                model, target, n_dense_tokens, prompt_ids, dense_ref["generated_token_ids"]
+            )
+
+        # 4. Write activations atomically with the exact procom-activations/1 metadata schema
         extra = {k: v for k, v in example.items() if k not in ("id", "prompt")}
-        extra["model_correct"] = val_record["model_correct"]
+        extra["model_correct"] = val_record["model_correct"]  # of the model at this level
+        if sparse:
+            extra["measured_sparsity"] = val_record["sparsity"]["prompt_overall"]
         activations.metadata = {
             "id": ex_id,
             **settings,
+            **({"sparsity_method": SPARSITY_METHOD} if sparse else {}),
             "activation_site": "output of model.model.layers[L], LoRA disabled",
             "dtype": str(next(iter(activations.acts.values())).dtype).removeprefix("torch."),
             "generation_prompt_added": False,  # the assistant turn is left open instead
@@ -624,14 +890,44 @@ def main(argv: Sequence[str] | None = None) -> None:
             "transformers_version": transformers.__version__,
         }
         act_path = write_activations(acts_dir / f"{ex_id}.safetensors", activations)
+        if sparse:
+            write_sparsity(
+                sparsity_dir / f"{ex_id}.safetensors",
+                record,
+                activations.input_ids,
+                {
+                    "id": ex_id,
+                    "model": settings["model"],
+                    "sparsity_target": target,
+                    "n_dense_tokens": n_dense_tokens,
+                    "sparsity_method": SPARSITY_METHOD,
+                },
+            )
 
-        # Optional one-time sanity check matching tutorial_saving_activations.ipynb §5
+        # One-time checks on the first processed example of the level
         if not sanity_checked:
-            verify_saved_hidden_states(model, act_path)
+            if sparse:
+                check_hooks(
+                    model,
+                    tokenizer,
+                    conversation,
+                    layers,
+                    n_last_tokens,
+                    target,
+                    activations,
+                    record,
+                )
+                print(
+                    f"Hooks check passed on {ex_id}: hooks on with nothing cut = dense "
+                    f"(bit for bit), target {target} differs from the dense"
+                )
+            # tutorial_saving_activations.ipynb §5, with the model at this level
+            with sparse_model(model, target, n_dense_tokens):
+                verify_saved_hidden_states(model, act_path)
             print(f"Sanity check passed on {ex_id}: every saved layer matches hidden_states[L + 1]")
             sanity_checked = True
 
-        # 4. Write per-example validation atomically (marks this example as completely done)
+        # 5. Write per-example validation atomically (marks this example as completely done)
         write_json_atomic(vals_dir / f"{ex_id}.json", val_record)
 
     if todo:
@@ -652,7 +948,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         meta["model_correct"] = val_record["model_correct"]
         meta["validation"] = {
             "model": args.model,
-            "quantization": quantization,
+            "quantization": settings["quantization"],
+            "sparsity_target": val_record.get("sparsity_target"),
             "top1_token": val_record["top1_token"],
             "top1_prob": val_record["top1_prob"],
             "next_token_entropy": val_record["next_token_entropy"],
@@ -663,26 +960,152 @@ def main(argv: Sequence[str] | None = None) -> None:
             "case_insensitive_match": val_record["case_insensitive_match"],
             "generated_text": val_record["generated_text"],
         }
+        if sparse:
+            meta["validation"]["n_dense_tokens"] = val_record["n_dense_tokens"]
+            meta["validation"]["prompt_sparsity"] = val_record["sparsity"]["prompt_overall"]
+            meta["validation"]["same_generation_as_dense"] = val_record["same_generation_as_dense"]
+            meta["validation"]["kl_first_token"] = val_record["kl"]["kl_first_token"]
+            meta["validation"]["kl_continuation_mean"] = val_record["kl"]["kl_continuation_mean"]
         validated_dataset.append(enriched)
 
-    write_jsonl_atomic(output_dir / "validation.jsonl", validation_records)
-    write_jsonl_atomic(output_dir / "all_validated.jsonl", validated_dataset)
+    write_jsonl_atomic(level_dir / "validation.jsonl", validation_records)
+    write_jsonl_atomic(level_dir / "all_validated.jsonl", validated_dataset)
     summary = summarize_validations(validation_records)
     summary = {
         "format": {
             "user_instruction": USER_INSTRUCTION,
             "prompt_in_open_assistant_turn": True,
             "enable_thinking": False,
+            "sparsity_target": settings["sparsity_target"],
+            "n_dense_tokens": settings["n_dense_tokens"],
+            "sparsity_method": SPARSITY_METHOD if sparse else None,
         },
         **summary,
     }
-    write_json_atomic(output_dir / "summary.json", summary)
+    if sparse:
+        summary["sparsity"] = summarize_sparsity(validation_records)
+        summary["n_same_generation_as_dense"] = sum(
+            1 for r in validation_records if r["same_generation_as_dense"]
+        )
+    write_json_atomic(level_dir / "summary.json", summary)
 
     _print_summary(summary)
+    if sparse:
+        overall = summary["sparsity"]["overall"]
+        print(
+            f"Sparsity (prompt, tokens cut): {overall['prompt_sparsity']:.3f} | "
+            f"KL first token: {overall['kl_first_token']:.4f} | "
+            f"KL continuation: {overall['kl_continuation_mean']:.4f} | "
+            f"same generation as dense: {summary['n_same_generation_as_dense']}/{len(examples)}"
+        )
     print(f"\nSaved index:       {index_path}")
-    print(f"Saved validations: {output_dir / 'validation.jsonl'}")
-    print(f"Saved dataset:     {output_dir / 'all_validated.jsonl'}")
-    print(f"Saved summary:     {output_dir / 'summary.json'}")
+    print(f"Saved validations: {level_dir / 'validation.jsonl'}")
+    print(f"Saved dataset:     {level_dir / 'all_validated.jsonl'}")
+    print(f"Saved summary:     {level_dir / 'summary.json'}")
+    return summary
+
+
+def _print_levels(summaries: Mapping[int, Mapping[str, Any]]) -> None:
+    """One line per level: accuracy, measured sparsity and KL to the dense model."""
+
+    def fmt(value, spec):
+        return "n/a" if value is None else format(value, spec)
+
+    print("\n=== All levels ===")
+    print(f"{'level':10} {'accuracy':>9} {'sparsity':>9} {'KL 1st':>8} {'KL cont':>8}")
+    for target, summary in summaries.items():
+        sparsity = (summary.get("sparsity") or {}).get("overall") or {}
+        print(
+            f"{setting_name(target):10} {fmt(summary['overall']['accuracy'], '.1%'):>9} "
+            f"{fmt(sparsity.get('prompt_sparsity'), '.3f'):>9} "
+            f"{fmt(sparsity.get('kl_first_token'), '.4f'):>8} "
+            f"{fmt(sparsity.get('kl_continuation_mean'), '.4f'):>8}"
+        )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = parse_args(argv)
+    if args.prepare:
+        prepare(args.model)
+        return
+
+    import torch
+
+    from procom.activations import decoder_layers, quantization_of
+    from procom.dataset.chat_format import USER_INSTRUCTION
+
+    targets = order_targets(args.targets)
+    if args.n_dense_tokens < 0:
+        raise ValueError("--n-dense-tokens must be >= 0")
+
+    assert torch.cuda.is_available(), "No GPU visible: did the job request one (--gres=gpu:1)?"
+    gpu_name = torch.cuda.get_device_name(0)
+    gpu_mem_gb = torch.cuda.get_device_properties(0).total_memory / 1e9
+    print(f"GPU: {gpu_name} ({gpu_mem_gb:.1f} GB)")
+
+    output_dir = Path(args.output_dir or DEFAULT_OUTPUT_DIR)
+    if args.output_dir is None and args.limit is not None:
+        output_dir = Path(f"{DEFAULT_OUTPUT_DIR}_quick{args.limit}")
+
+    all_examples = load_dataset(args.input)
+    examples = select_examples(all_examples, themes=args.themes, limit=args.limit)
+    n_last_tokens = None if args.n_last_tokens == 0 else args.n_last_tokens
+    if n_last_tokens is not None and n_last_tokens < 1:
+        raise ValueError("--n-last-tokens must be >= 1, or 0 for all tokens")
+
+    theme_counts: dict[str, int] = defaultdict(int)
+    for ex in examples:
+        theme_counts[str(ex.get("theme", "unknown"))] += 1
+    print(f"Input:  {args.input} ({len(examples)}/{len(all_examples)} examples selected)")
+    print(f"Themes: {dict(sorted(theme_counts.items()))}")
+    print(f"Output: {output_dir}")
+    print(f"Levels: {[setting_name(t) for t in targets]} | n_dense_tokens: {args.n_dense_tokens}")
+    print(f"Layers: {sorted(set(args.layers))} | n_last_tokens: {n_last_tokens}")
+    print(f"Format: user turn {USER_INSTRUCTION!r}, prompt in the open assistant turn")
+
+    # The sparse levels need the dense continuations: check before the long model loading
+    if DENSE not in targets:
+        dense_dir = output_dir / setting_name(DENSE)
+        missing = [
+            str(ex["id"])
+            for ex in examples
+            if not (dense_dir / "validations" / f"{ex['id']}.json").exists()
+        ]
+        if missing:
+            raise FileNotFoundError(
+                f"{len(missing)} example(s) have no dense reference in {dense_dir} (e.g. "
+                f"{missing[0]}): add {DENSE} to --targets, or run the dense level first"
+            )
+
+    t0 = time.monotonic()
+    print(f"Loading {args.model} (8-bit={args.load_in_8bit})...")
+    model, tokenizer = load_target_model(args.model, load_in_8bit=args.load_in_8bit)
+    print(
+        f"Loaded {args.model} ({len(decoder_layers(model))} layers) in {time.monotonic() - t0:.1f}s"
+    )
+
+    quantization = quantization_of(model)
+    if quantization != "none" and not args.load_in_8bit:
+        raise ValueError(
+            f"Model is quantized ({quantization}). Experiment activations must come from bf16."
+        )
+
+    base_settings = {
+        "model": model.config._name_or_path,
+        "layers": sorted(set(args.layers)),
+        "n_last_tokens": n_last_tokens,
+        "add_generation_prompt": None,
+        "continue_final_message": True,
+        "user_instruction": USER_INSTRUCTION,
+        "quantization": quantization,
+    }
+
+    summaries = {}
+    for target in targets:
+        summaries[target] = run_level(
+            model, tokenizer, args, examples, output_dir, target, base_settings
+        )
+    _print_levels(summaries)
 
 
 if __name__ == "__main__":

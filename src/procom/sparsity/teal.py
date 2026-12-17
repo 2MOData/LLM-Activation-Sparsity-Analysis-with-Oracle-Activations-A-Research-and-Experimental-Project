@@ -141,18 +141,25 @@ class SparsityRecord:
         """MAC sparsity of the whole model (global sparsity), over the layers that ran."""
         return self.per_layer().nanmean().item()
 
+    def per_projection_token(self) -> torch.Tensor:
+        """(n_layers, n_projections, n_tokens) fraction of the input entries cut, for each token.
+
+        NaN for the tokens left intact and the layers that did not run. Needs
+        `sparsify(..., per_token=True)`; the tokens are ordered as in `per_token`.
+        """
+        if not self._passes:
+            raise ValueError(
+                "no token recorded: pass per_token=True to sparsify, and run the model"
+            )
+        return torch.cat([fractions.cpu().double() for fractions in self._passes], dim=2)
+
     def per_token(self) -> torch.Tensor:
         """(n_tokens,) MAC sparsity of each token over the layers that ran, NaN if left intact.
 
         Needs `sparsify(..., per_token=True)`. The tokens are those the model read inside the
         block, in order: use one block per text. The last token `generate` returns is never read.
         """
-        if not self._passes:
-            raise ValueError(
-                "no token recorded: pass per_token=True to sparsify, and run the model"
-            )
-        fractions = torch.cat([fractions.cpu().double() for fractions in self._passes], dim=2)
-        return self._weighted(fractions).nanmean(dim=0)
+        return self._weighted(self.per_projection_token()).nanmean(dim=0)
 
 
 def _decoder_and_macs(model):

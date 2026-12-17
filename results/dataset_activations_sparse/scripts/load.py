@@ -7,6 +7,7 @@ RAW: folder holding dense/ and target_XX/ (default: ../raw). Writes, in the pare
 - per_example.csv: one row per (level, example): correctness, measured sparsity, KL to the dense
   model, cosine with the dense activations, whether the generation or the first token changed;
 - sparsity_per_layer.csv: mean MAC sparsity of each of the 36 layers, per level;
+- sparsity_per_layer_theme.csv: the same per (level, theme);
 - cosine_per_layer.csv: mean dense / sparse cosine of each saved layer (16-30), per level.
 
 Definitions (also in ../README.md):
@@ -104,6 +105,7 @@ for level, target in LEVELS.items():
                         "level": level,
                         "target": target,
                         "id": ex_id,
+                        "theme": r["theme"],
                         "layer": layer,
                         "sparsity": value,
                     }
@@ -128,6 +130,14 @@ group = ["level", "target", "layer"]
     .to_csv(HERE.parent / "sparsity_per_layer.csv", index=False)
 )
 (
+    pd.DataFrame(layer_rows)
+    .groupby(["level", "target", "theme", "layer"], sort=False)["sparsity"]
+    .mean()
+    .round(6)
+    .reset_index()
+    .to_csv(HERE.parent / "sparsity_per_layer_theme.csv", index=False)
+)
+(
     pd.DataFrame(cos_rows)
     .groupby(group, sort=False)["cosine"]
     .mean()
@@ -135,4 +145,7 @@ group = ["level", "target", "layer"]
     .reset_index()
     .to_csv(HERE.parent / "cosine_per_layer.csv", index=False)
 )
-print("Wrote per_example.csv, sparsity_per_layer.csv, cosine_per_layer.csv")
+print(
+    "Wrote per_example.csv, sparsity_per_layer.csv, sparsity_per_layer_theme.csv, "
+    "cosine_per_layer.csv"
+)

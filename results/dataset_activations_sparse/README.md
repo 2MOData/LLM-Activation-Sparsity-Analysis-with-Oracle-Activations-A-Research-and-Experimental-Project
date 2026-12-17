@@ -91,6 +91,15 @@ At 50 % (`per_theme.csv` has every level):
   (layer 33); 46.9 to 49.4 % over the saved layers 16-30. At 60 %, 55.6 % (layer 16) to 60.2 %
   (layer 33). RoShift's thresholds were set for the same target at every layer on their
   calibration text, so this is expected; the small spread comes from our prompts.
+- **Sparsity per theme and layer** (`sparsity_per_layer_theme.csv`, `figures/dataset_sparsity_per_layer.png`):
+  at 50 %, `arithmetic` is 4 to 7 points above every other theme in layers 0-5, then at their level
+  from layer 7; from layer 13 on, `context` is the highest or close to it (up to +3 points at
+  layer 34). In layers 16-30 the themes stay within 1.8, 2.6, 3.0 and 3.3 points at 25, 40, 50
+  and 60 %. Means only, no CI. The 13 cut template tokens come before the prompt, so their
+  sparsity is the same for every example (bit-identical for the 331 contexts under 32 tokens,
+  within 0.3 point for the others, checked on the raw `sparsity/` files at 50 %): differences
+  between themes come from the prompt tokens, 28 % (`predictable`) to 55 % (`context`) of the
+  cut tokens.
 - **Cosine** (`cosine_per_layer.csv`, and the three windows in `per_level.csv`): window 26-30 is
   the lowest at every level, by a small margin: -0.0008 [-0.0009, -0.0008] vs 21-25 at 25 %,
   -0.0043 [-0.0049, -0.0038] at 60 %. Window 16-20 is a little above 21-25 at 25 and 40 %, a
@@ -149,10 +158,12 @@ All in `checks.json` (`scripts/check.py`, run on the local copy of the raw outpu
 | `per_theme.csv` | The same per (level, theme) |
 | `per_example.csv` | One row per (level, example): correctness (and the dense model's), sparsity, KL, cosine (all and per window), changes vs dense, generated text. All the other tables come from it |
 | `sparsity_per_layer.csv` | Mean sparsity reached at each of the 36 layers, per level |
+| `sparsity_per_layer_theme.csv` | The same per (level, theme) |
 | `cosine_per_layer.csv` | Mean dense / sparse cosine at each saved layer (16-30), per level |
 | `accuracy_changes.csv` | Every labeled example whose correctness differs from the dense model's, with the target and both generations |
 | `checks.json` | Results of `scripts/check.py` (`"failed": []`) |
-| `scripts/` | `check.py`, `load.py`, `stats.py` (below) |
+| `figures/` | `dataset_sparsity_per_layer.png` (sparsity per layer and theme, one panel per level), `dataset_effect_per_theme.png` (accuracy change, KL on the continuation and cosine vs level, per theme, with CIs) |
+| `scripts/` | `check.py`, `load.py`, `stats.py`, `figures.py` (below) |
 
 ## Raw outputs
 
@@ -179,4 +190,9 @@ uv run python load.py [RAW]                 # reads the raw outputs (a few minut
 uv run python stats.py                      # only needs ../per_example.csv; rewrites
                                             # ../per_level.csv, ../per_theme.csv,
                                             # ../accuracy_changes.csv
+uv run python figures.py                    # only needs the CSVs; rewrites ../figures/
 ```
+
+`sparsity_per_layer_theme.csv` was added to `load.py` after its last full run. The file in this
+folder was written by the same grouping from the `validation.jsonl` files alone (no activation
+loaded), and its per-level means equal `sparsity_per_layer.csv` exactly.

@@ -118,10 +118,16 @@ def test_record_per_token():
     values = record.per_token()
     assert values[0].isnan()
     assert values[1:].tolist() == pytest.approx([0.4, 0.8])
+    full = record.per_projection_token()
+    assert full.shape == (2, 2, 3)
+    assert full[:, :, 0].isnan().all()
+    assert full[1, 1, 1:].tolist() == pytest.approx([0.4, 0.8])
 
 
 def test_record_per_token_errors():
     with pytest.raises(ValueError, match="per_token=True"):
         make_record().per_token()
+    with pytest.raises(ValueError, match="per_token=True"):
+        make_record().per_projection_token()
     with pytest.raises(ValueError, match="one text"):
         make_record(per_token=True)._start_pass(torch.ones(2, 3, dtype=torch.bool))

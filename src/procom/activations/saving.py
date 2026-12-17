@@ -52,8 +52,12 @@ Prompt = str | Sequence[Mapping[str, str]]
 
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
 # Settings checked on resume that files written before they existed do not have, with the value
-# those files were in effect saved with
-_SETTING_DEFAULTS = {"continue_final_message": False}
+# those files were in effect saved with. A file without a sparsity target is from the dense model.
+_SETTING_DEFAULTS = {
+    "continue_final_message": False,
+    "sparsity_target": None,
+    "n_dense_tokens": None,
+}
 # Metadata values are strings in safetensors: these ones are stored as JSON
 _JSON_FIELDS = (
     "layers",
@@ -64,6 +68,8 @@ _JSON_FIELDS = (
     "batch_size",
     "prompt",
     "extra",
+    "sparsity_target",
+    "n_dense_tokens",
 )
 
 

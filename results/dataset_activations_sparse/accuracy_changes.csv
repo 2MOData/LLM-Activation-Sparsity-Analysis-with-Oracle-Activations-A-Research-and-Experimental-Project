@@ -1,0 +1,37 @@
+level,target,id,theme,sub_type,change,target_text,dense_generated_text,generated_text
+target_25,25,context-0023,context,ioi_template_00,lost, George," George, who took it with a nod"," his brother, who took it with a"
+target_25,25,context-0045,context,ioi_template_00,lost, Edward," Edward and said, ""I want you"," his brother and said, ""You can"
+target_25,25,context-0089,context,ioi_template_00,lost, Laura," Laura. ""I think you should have"," her mother. ""It's time for"
+target_40,40,context-0039,context,ioi_template_08,lost, John," John, and he started to type."," him, and he started to type."
+target_40,40,context-0041,context,ioi_template_09,lost, Thomas," Thomas, who took a sip and then"," the dog, who drank it all in"
+target_40,40,context-0072,context,ioi_template_02,lost, James, James. James took the drink and drank, the dog. The dog drank it and
+target_40,40,context-0080,context,ioi_template_06,gained, Richard, the man who had been watching them from," Richard. He said, ""You're"
+target_50,50,facts-0115,facts,two_hop,lost, Paris, Paris. The capital of the country that, France. The capital of the country where
+target_50,50,context-0012,context,ioi_template_05,lost, Richard," Richard. Richard was very hungry, so"," the dog, but Richard said, """
+target_50,50,context-0013,context,ioi_template_06,lost, Lucy," Lucy. ""You're better at it", her. Lucy was excited and started to
+target_50,50,context-0039,context,ioi_template_08,lost, John," John, and he started to type."," him, and he started to type."
+target_50,50,context-0041,context,ioi_template_09,lost, Thomas," Thomas, who took a sip and then"," the dog, who drank it quickly."
+target_50,50,context-0042,context,ioi_template_09,lost, Eric," Eric, who took a sip and then"," the dog, who drank it eagerly."
+target_50,50,context-0069,context,ioi_template_01,gained, Andrew, his brother and sat down on the wooden," Andrew, who took a sip and immediately"
+target_50,50,context-0071,context,ioi_template_02,gained, Peter, the dog. The dog drank it and, Peter. Peter drank it and then said
+target_50,50,context-0080,context,ioi_template_06,gained, Richard, the man who had been watching them from, Richard. He had been drinking for a
+target_50,50,context-0094,context,ioi_template_02,gained, Emma," the servant, and Emma gave the drink"," Emma, who was still in the kitchen"
+target_60,60,facts-0092,facts,two_hop,lost, krona, krona. The country whose capital is, Swedish krona. The country whose capital
+target_60,60,facts-0111,facts,two_hop,lost, Italian, Italian. In the country where the Great, Latin. People in the country with the
+target_60,60,facts-0115,facts,two_hop,lost, Paris, Paris. The capital of the country that, France. The capital of the country with
+target_60,60,context-0005,context,ioi_template_02,lost, Lucy, Lucy. Lucy took the snack and started," the dog. Then, Lucy asked him"
+target_60,60,context-0008,context,ioi_template_03,lost, Thomas," Thomas. ""I think you should wear", her mother. She had been saving up
+target_60,60,context-0011,context,ioi_template_05,lost, George, George. George was very happy. He," the dog, but George said, """
+target_60,60,context-0035,context,ioi_template_06,lost, Rachel," Rachel. Rachel was surprised, but she"," her. She said, ""I think"
+target_60,60,context-0039,context,ioi_template_08,lost, John," John, and he started to type."," him, and he started to work on"
+target_60,60,context-0042,context,ioi_template_09,lost, Eric," Eric, who took a sip and then"," the dog, and Eric gave the drink"
+target_60,60,context-0047,context,ioi_template_01,lost, Rachel, Rachel. Rachel took a bite and then, the dog. Rachel looked at the dog
+target_60,60,context-0049,context,ioi_template_02,lost, Adam, Adam. Adam took a sip and immediately, the gardener. The gardener was
+target_60,60,context-0050,context,ioi_template_02,lost, Kevin, Kevin. Kevin took a sip and then, the man. Kevin was watching him carefully
+target_60,60,context-0060,context,ioi_template_07,lost, Paul," Paul, who was very excited. """," his mother, who said it was a"
+target_60,60,context-0069,context,ioi_template_01,gained, Andrew, his brother and sat down on the wooden," Andrew, who took a sip and immediately"
+target_60,60,context-0071,context,ioi_template_02,gained, Peter, the dog. The dog drank it and," Peter. He had a drink, and"
+target_60,60,context-0072,context,ioi_template_02,lost, James, James. James took the drink and drank, the plants. James was very curious about
+target_60,60,context-0079,context,ioi_template_06,lost, Thomas," Thomas. Thomas was a bit nervous,"," the others. He said, ""I"
+target_60,60,context-0091,context,ioi_template_01,gained, Michael," the woman, who looked at it with"," Michael, and he put it on his"
+target_60,60,context-0094,context,ioi_template_02,gained, Emma," the servant, and Emma gave the drink", Emma. Emma drank it and began to

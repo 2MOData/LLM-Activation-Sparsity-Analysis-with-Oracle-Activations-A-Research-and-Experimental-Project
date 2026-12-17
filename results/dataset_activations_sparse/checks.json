@@ -1,0 +1,72 @@
+{
+  "n_examples": 420,
+  "levels": {
+    "dense": {
+      "missing": [],
+      "incomplete": [],
+      "tmp_files_left": [],
+      "wrong_metadata": [],
+      "versions": [
+        "transformers 5.22.2, torch 2.14.1+cu126"
+      ]
+    },
+    "target_25": {
+      "missing": [],
+      "incomplete": [],
+      "tmp_files_left": [],
+      "wrong_metadata": [],
+      "versions": [
+        "transformers 5.22.2, torch 2.14.1+cu126"
+      ],
+      "activations_equal_to_dense": [],
+      "sparsity_recorded_on_intact_tokens": [],
+      "sparsity_missing_on_cut_tokens": [],
+      "max_kl_on_intact_tokens": 0.0
+    },
+    "target_40": {
+      "missing": [],
+      "incomplete": [],
+      "tmp_files_left": [],
+      "wrong_metadata": [],
+      "versions": [
+        "transformers 5.22.2, torch 2.14.1+cu126"
+      ],
+      "activations_equal_to_dense": [],
+      "sparsity_recorded_on_intact_tokens": [],
+      "sparsity_missing_on_cut_tokens": [],
+      "max_kl_on_intact_tokens": 0.0
+    },
+    "target_50": {
+      "missing": [],
+      "incomplete": [],
+      "tmp_files_left": [],
+      "wrong_metadata": [],
+      "versions": [
+        "transformers 5.22.2, torch 2.14.1+cu126"
+      ],
+      "activations_equal_to_dense": [],
+      "sparsity_recorded_on_intact_tokens": [],
+      "sparsity_missing_on_cut_tokens": [],
+      "max_kl_on_intact_tokens": 0.0
+    },
+    "target_60": {
+      "missing": [],
+      "incomplete": [],
+      "tmp_files_left": [],
+      "wrong_metadata": [],
+      "versions": [
+        "transformers 5.22.2, torch 2.14.1+cu126"
+      ],
+      "activations_equal_to_dense": [],
+      "sparsity_recorded_on_intact_tokens": [],
+      "sparsity_missing_on_cut_tokens": [],
+      "max_kl_on_intact_tokens": 0.0
+    }
+  },
+  "dense_rerun_vs_1212": {
+    "activations_not_bit_identical": [],
+    "validation_fields_that_differ": {},
+    "summary_identical": true
+  },
+  "failed": []
+}

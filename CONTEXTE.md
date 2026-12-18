@@ -1,6 +1,6 @@
 # PROCOM : analyser la sparsité d'un LLM avec des Activation Oracles
 
-*Fichier de contexte pour Claude Code, état au 17/12/2026. Peut servir de base à un `CLAUDE.md` à la racine du dépôt. **Mis à jour avant chaque push** : la carte (§0) et le journal (§6) doivent suffire pour savoir quoi ouvrir, sans relire tout le dépôt.*
+*Fichier de contexte pour Claude Code, état au 19/12/2026. Peut servir de base à un `CLAUDE.md` à la racine du dépôt. **Mis à jour avant chaque push** : la carte (§0) et le journal (§6) doivent suffire pour savoir quoi ouvrir, sans relire tout le dépôt.*
 
 Équipe : Léo Beaumont, Maxime Philippon (Max), Mouad Chouki (Momo), Raphaël Azancot (Raph). Encadrant : Bastien Pasdeloup. Fin du projet : mars 2027 (revue 2 en S16, revue 3 en S25).
 
@@ -26,6 +26,7 @@ Dépôt : https://github.com/2MOData/LLM-Activation-Sparsity-Analysis-with-Oracl
 | `notebooks/sparsity_rates_teal_wina.ipynb` | démonstrateur : lire la sparsité réalisée TEAL / WINA sur 2 exemples | voir §3 ; `neuron_scores`, `calibrate_thresholds`, `run_sparse` |
 | `notebooks/test_base_thresholds.ipynb` | test : les seuils TEAL de Qwen3-8B-Base (RoShift) marchent-ils sur Qwen3-8B ? | voir §3 ; `sparsify(target)`, `mac_sparsity` |
 | `notebooks/test_dense_tokens.ipynb` | test : combien de premiers tokens laisser intacts (`n_dense_tokens`) ? | voir §3 |
+| `notebooks/demo_sparsity_oracle.ipynb` | démonstrateur : un exemple du jeu (choisi, tiré avec une seed ou tapé), une cible TEAL, réponses du modèle et de l'oracle en dense et en coupé | voir §3 ; formulaires Colab (`# @param`) |
 | `RoShift_thresholds/` | seuils TEAL de Qwen3-8B-Base (cibles 25, 40, 50, 60 %) | 1 CSV par cible, 1 ligne par couche, 1 seuil par projection |
 | `results/aobench_layer_sweep/` | résultats exp. 1 | `README.md` résume tout, CSV + figures |
 | `results/aobench_sparsity_sweep/` | résultats exp. 2 (AObench sur cible coupée) | `README.md` résume tout ; `stats_per_setting.csv` (IC, écart au dense apparié), `answers_changed.csv`, `sparsity.csv`, figures, `scripts/` (load, stats, figures) ; sorties brutes dans `raw/` (ignoré) |
@@ -73,7 +74,7 @@ Une absence de lien entre ce que voit l'oracle et les métriques classiques sera
 ## 2. Les choix techniques figés
 
 ### Modèle cible et oracle
-- **Qwen3-8B** (`Qwen/Qwen3-8B`) : 36 couches, dimension 4 096, FFN SwiGLU de 12 288 neurones (gate, up, down), GQA, modèle dense. En bf16 (~16 Go). **Ne pas charger en 4 ou 8 bits** : la quantification modifie elle-même les activations. Seule exception : les notebooks de démo sur T4, pour vérifier le code (Qwen3-8B en 8 bits dans `tutorial_saving_activations.ipynb`, Qwen3-4B dans `sparsity_rates_teal_wina.ipynb`). `save_activations` refuse un modèle quantifié sauf `allow_quantized=True`, et écrit la quantification dans les métadonnées de chaque fichier.
+- **Qwen3-8B** (`Qwen/Qwen3-8B`) : 36 couches, dimension 4 096, FFN SwiGLU de 12 288 neurones (gate, up, down), GQA, modèle dense. En bf16 (~16 Go). **Ne pas charger en 4 ou 8 bits** : la quantification modifie elle-même les activations. Seule exception : les notebooks de démo sur T4, pour vérifier le code (Qwen3-8B en 8 bits dans `tutorial_saving_activations.ipynb` et `demo_sparsity_oracle.ipynb`, Qwen3-4B dans `sparsity_rates_teal_wina.ipynb`). `save_activations` refuse un modèle quantifié sauf `allow_quantized=True`, et écrit la quantification dans les métadonnées de chaque fichier.
 - **Oracle** : `ceselder/qwen3-8b-ao-v3-best` (papier *Building Better Activation Oracles*, [arXiv:2606.02609](https://arxiv.org/abs/2606.02609)). Il lit **5 couches consécutives à la fois** et a été entraîné sur les couches **21-25**.
 - L'injection dans l'oracle renormalise le vecteur (h' = h + ‖h‖ · v/‖v‖) : l'oracle ne voit que la **direction** des activations, pas leur norme. Il faut donc aussi mesurer la similarité cosinus dense / sparse.
 - L'oracle et le modèle cible partagent les mêmes poids de base : **le hook de sparsité doit être retiré** (et le LoRA désactivé pour lire la cible) avant le passage de l'oracle.
@@ -355,6 +356,14 @@ But : les activations du jeu à chaque niveau de sparsité (25, 40, 50, 60 %), o
   - Cosinus dense / sparse (positions enregistrées coupées, c'est-à-dire sans les 3 tokens intacts qui tombent dans les 20 derniers pour les prompts de 6 tokens ou moins ; gabarit compris) : la fenêtre 26-30 est la plus basse à chaque niveau, de très peu mais avec un IC apparié qui exclut 0 (vs 21-25 : -0,0008 à 25 %, -0,0043 [-0,0049 ; -0,0038] à 60 %). Par fenêtre à 60 % : 16-20 0,937, 21-25 0,939, 26-30 0,935. Par thème à 50 % : `arithmetic` 0,960 (le plus bas), `context` 0,972. Un premier calcul (17/12, sur les 20 positions, tokens intacts compris) donnait 0,967 et 0,939 à 50 et 60 % : remplacé par cette définition.
   - **Traçabilité** : `results/dataset_activations_sparse/` (README avec définitions, limites et commandes ; `per_level.csv`, `per_theme.csv`, `per_example.csv` d'où viennent toutes les tables, `sparsity_per_layer.csv`, `cosine_per_layer.csv`, `accuracy_changes.csv`, `checks.json`) ; scripts `check.py` (vérifications ci-dessus, `"failed": []`), `load.py` (sorties brutes → CSV), `stats.py` (tables et IC, depuis `per_example.csv` seul, graine 0, sorties identiques d'un lancement à l'autre). Les sorties brutes (4,9 Go) ne sont pas dans Git : à mettre dans `raw/` (et le dense du 12/12 dans `raw_dense_1212/`) pour relancer `check.py` et `load.py`.
 
+### Démonstrateur sparsité + oracle (`notebooks/demo_sparsity_oracle.ipynb`, Raph, branche `feature/demo_sparsity_oracle`)
+Une démo sur un seul exemple, pas une expérience. N'ajoute aucun code à `src/` : `sparsify`, `extract_activations`, `ask_oracle_about_activations`, format des prompts du jeu (`to_conversation`), fenêtre 21-25, 20 derniers tokens, `n_dense_tokens` = 3.
+- Choix de l'exemple : `curated` (liste `CURATED_IDS`, exemples **choisis** parce qu'une réponse y change), `random` (`SEED`, 0 = nouvelle seed affichée) ou `custom` (phrase libre). La cible de sparsité est globale (25, 40, 50, 60 %), pas réglable par couche, contrairement à l'idée du §1.
+- Affiche : réponses du modèle, sparsité mesurée (globale, par couche, par token), cosinus, réponses de l'oracle aux questions fermées et à une question ouverte, les 4 cibles côte à côte, l'oracle sur Δv (exploratoire). Une cellule facultative (`RUN_SCAN`) cherche les exemples où la réponse de l'oracle change.
+- Notation propre à la démo : premier `yes`/`no` ou premier candidat cité, pas celle d'AObench.
+- **Lancé en entier sur Colab le 18/12 (T4, 8 bits)**, sauf le résumé final de `RUN_SCAN`, qui plantait. Ce résumé, la seed et la comparaison à la cible ont été corrigés ensuite et testés sans modèle seulement : **version poussée pas encore relancée sur Colab, ni en bf16**.
+- Vu pendant ce run, à titre indicatif (8 bits) : `facts-0115` à 50 %, le modèle coupé répond encore « Paris » (en bf16 : « France ») ; sur 60 exemples (15 par thème, première question fermée, 50 %), l'oracle a juste à 81,7 % en dense comme en coupé (2 réponses perdues, 2 gagnées).
+
 ### Article (Overleaf, mis à jour le 17/12/2026)
 Rédigé en anglais, gabarit NeurIPS 2026 en mode `[preprint]`, sur Overleaf (pas dans le dépôt). Style : phrases courtes et factuelles, « we », hypothèses présentées comme à tester, limites dites franchement ; notes de travail en `\todo{...}` rouges. Les figures viennent des dossiers `results/*/figures/` (à téléverser dans `figures/` sur Overleaf).
 
@@ -414,6 +423,7 @@ Ensuite : passes sparses sur tout le jeu (**faites le 17/12**, §3) ; interroger
 
 ## 6. Journal (une ligne par push, la plus récente en haut)
 
+- 19/12/2026 · `feature/demo_sparsity_oracle` · ajout du démonstrateur `notebooks/demo_sparsity_oracle.ipynb` (un exemple du jeu, dense / coupé par TEAL, réponses de l'oracle ; §3). Aucun changement de code dans `src/`. À relancer sur Colab.
 - 17/12/2026 · `feature/sparse_dataset` · article mis à jour (hors dépôt) avec le jeu et ses activations dense / sparses : §3.3, §7 rempli, §8.1 (RQ1), §9.1 (KL, exactitude, cosinus), annexes A et « dataset », limites ; 5 références ajoutées. `results/dataset_activations_sparse/` : `scripts/figures.py` et `figures/` (2 figures), `sparsity_per_layer_theme.csv` (ajouté à `load.py`, écrit à partir des `validation.jsonl` seuls), README.
 
 - 17/12/2026 · `feature/sparse_dataset` · run des 5 niveaux fait sur le cluster (job 105877, 41 min) et vérifié : fichiers complets, hooks vérifiés bit pour bit, dense relancé identique au 12/12 ; résultats descriptifs au §3 (sparsité mesurée 24,4 / 38,7 / 48,2 / 57,7 %, exactitude 94,1 / 94,3 / 94,3 / 91,9 % contre 94,9 %, pertes surtout sur IOI, sparsité presque plate par couche, KL et cosinus).

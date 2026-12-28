@@ -102,36 +102,65 @@ def test_resolve_activations_dir_and_settings(tmp_path):
     mod.check_or_write_settings(run_dir, {"oracle_lora": "v3", "max_new_tokens": 64}, True)
 
 
+def test_compute_auroc_and_yes_no_groups():
+    assert mod.compute_auroc([1, 1, 0, 0], [3.0, 2.0, 1.0, 0.0]) == 1.0
+    assert mod.compute_auroc([1, 0], [0.5, 0.5]) == 0.5
+    assert mod.compute_auroc([1, 1], [1.0, 2.0]) is None
+
+    class FakeTok:
+        def encode(self, text, add_special_tokens=False):
+            mapping = {"Yes": [1], "yes": [2], " Yes": [1], " yes": [2, 3], "No": [4], "no": [5]}
+            return mapping.get(text, [99, 100])
+
+    assert mod.yes_no_token_groups(FakeTok()) == {"yes": [1, 2], "no": [4, 5]}
+
+
 def test_summarize_responses():
     rows = [
         {
             "theme": "facts",
             "sub_type": "capital_of",
             "question_type": "yes_no",
+            "expected_answer": "yes",
             "correct": True,
             "unparsed": False,
+            "yes_minus_no_logit": 4.2,
+            "dense_model_correct": True,
+        },
+        {
+            "theme": "facts",
+            "sub_type": "capital_of",
+            "question_type": "yes_no",
+            "expected_answer": "no",
+            "correct": False,
+            "unparsed": False,
+            "yes_minus_no_logit": 0.5,
             "dense_model_correct": True,
         },
         {
             "theme": "context",
             "sub_type": "ioi_template_00",
             "question_type": "candidates",
+            "expected_answer": "Kevin",
             "correct": False,
             "unparsed": True,
+            "yes_minus_no_logit": None,
             "dense_model_correct": False,
         },
     ]
     summary = mod.summarize_responses(rows)
-    assert summary["overall"]["accuracy"] == 0.5
-    assert summary["overall"]["unparsed_rate"] == 0.5
-    assert summary["overall_dense_correct"]["n_questions"] == 1
-    assert summary["overall_dense_correct"]["accuracy"] == 1.0
+    assert summary["overall"]["accuracy"] == round(1 / 3, 4)
+    assert summary["overall"]["yes_no_auroc"] == 1.0
+    assert summary["overall"]["yes_no_logit_accuracy"] == 0.5
+    assert summary["overall_dense_correct"]["n_questions"] == 2
+    assert summary["overall_dense_correct"]["yes_no_auroc"] == 1.0
 
 
 def test_parse_args_defaults_and_delta_validation():
     args = mod.parse_args([])
     assert args.targets == [0, 50, 25, 40, 60]
     assert args.starts == [21, 16, 26]
+    assert args.batch_size == 16
     assert args.mode == "activations"
     assert not args.include_candidates
 
